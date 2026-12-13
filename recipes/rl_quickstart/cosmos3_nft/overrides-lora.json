@@ -1,0 +1,18 @@
+{
+  "_comment": "Cosmos3-Nano DiffusionNFT jobs (cosmos3_nft) built from the catalog's generator LoRA files (h200-training-generator-lora.json and h200-inference-generator-lora.json), which hold the cosmos3_generator provider, the generation tower's LoRA adapter and the vLLM-Omni sampling engine. This file sets only what DiffusionNFT trains with: AdamW lr 3e-5, betas (0.9, 0.999), eps 1e-8, no weight decay, and no gradient clipping. Applied instead of rl_quickstart/overrides.json; skipped with job_config=. See recipes/README.md, \"How an example builds its job\", for how this file is merged.",
+  "sub_job_configs": [
+    {
+      "job_type": "training",
+      "training_config": {
+        "gradient_clipping": 0.0,
+        "optimizer": {
+          "name": "AdamW",
+          "lr": 3e-05,
+          "betas": [0.9, 0.999],
+          "eps": 1e-08,
+          "weight_decay": 0.0
+        }
+      }
+    }
+  ]
+}

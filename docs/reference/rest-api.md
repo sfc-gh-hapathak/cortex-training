@@ -1640,8 +1640,17 @@ This page is the current wire contract for media output (images here, video in
 [Video output](#video-output)).
 
 Only a sampling sub-job whose model's serving generates media returns images or
-video. None of the models in the [model catalog](model-compatibility.md) does
-today: their sampling sub-jobs return text results.
+video. In the [model catalog](model-compatibility.md) that is the Cosmos3-Nano
+generator sampling job (`h200-inference-generator-lora.json`, engine
+`vllm_omni`), which returns images and video; every other catalog sampling job
+returns text results. On a Cosmos3-Nano generator sampling sub-job:
+
+- a video request may set `num_frames` (189 when left out) and `fps` (below);
+- each request is limited, by default, to 1024x1024 pixels a frame, 253 frames
+  and 100 denoising steps (`num_inference_steps`); a request past a limit is
+  refused;
+- a result carries its file in `media`, a PNG for an image and an MP4 for a
+  video, and the settings the sampler used in `settings`.
 
 On a sampling sub-job that generates images, a prompt asks for an image through
 its `sampling_params`, given as one dictionary for every prompt or a list aligned
@@ -3791,6 +3800,73 @@ outside the generation tower, `target_parameters`, `bias` training, a trained
 parameter outside the adapter), saves without it, as any other job, and the
 job's log says why once. A source checkpoint the job cannot read fails the job
 at start.
+
+### 10.8 Generation batches (DiffusionNFT)
+
+A forward/backward batch whose `processing.loss_fn` is `"diffusion_nft"` trains
+the same generation tower with NVIDIA's DiffusionNFT objective, on rollouts an
+RL client sampled and scored (the Cosmos3 RL recipe,
+`recipes/rl_quickstart/cosmos3_nft`). It is a
+[section 10.7](#107-generation-batches-flow-matching) batch, with the same
+leaves, framing, targets and draws, plus one leaf:
+
+| Leaf | Shape and type | Meaning |
+|---|---|---|
+| `advantages` | `[rows]` float | Each row's group-relative advantage, every entry a finite number (the recipe sends each reward minus its caption group's mean, over the group's standard deviation, clipped to the advantage bounds) |
+
+As in 10.7, `fps` is optional: a row with 0, or a batch without the leaf, is
+trained with no frame rate. The recipe sends each video row the rate its
+rollout was generated at, at most 30 as the SFT recipe caps a clip's rate.
+
+The rows of one caption group are consecutive. The server splits the batch into
+objective batches: each maximal run of consecutive rows with the same caption
+ids is one objective batch. It refuses a run whose rows differ in latent shape,
+`is_image` or `num_cond_frames`. So a client keeps each caption group one run:
+the same caption ids on all of a group's rows, and different ids from the group
+before it (the recipe drops a whole group's caption, never one row's, and never
+two consecutive groups'). It also refuses a batch with fewer rows than
+data-parallel ranks, an `sp_size` other than 1, a model provider other than
+`cosmos3_generator`, and ZeRO stage 3 (partitioned parameters).
+
+`processing.config` holds `resolution` (required, as in 10.7) and the keys
+below; any other key is refused. Numbers must be finite numbers (not bools).
+
+| Key | Default | Accepted |
+|---|---|---|
+| `beta` | 1.0 | > 0 |
+| `kl_beta` | 1.0 | >= 0; 0 drops the reference term |
+| `policy_loss_scale` | 5.0 | > 0 |
+| `advantage_high`, `advantage_low` | 5.0, -5.0 | `advantage_high` > `advantage_low` |
+| `r_map` | `"linear"` | `"linear"` (clipped advantages mapped linearly to [0, 1]) or `"sigmoid"` (a sigmoid of advantage / `r_tau`) |
+| `r_tau` | 0.5 | > 0 when `r_map` is `"sigmoid"` |
+| `uniform_timestep` | false | bool: draw noise levels uniformly in [0.001, 0.999] instead of the training schedule |
+| `refresh_old` | false | bool: set the old policy to the current one before this request's loss |
+| `old_refresh_every` | none | int >= 1: the client's refresh cadence, reported in the metrics only |
+
+The server keeps the old policy and the frozen reference on each training rank
+as copies of the trainable parameters (the LoRA adapter, or the trained tower
+tensors). The first `diffusion_nft` request after the job's start or its last
+checkpoint load takes the old policy and, when its `kl_beta` is above 0, the
+reference: the reference is the policy at that request. A checkpoint load (the
+create-time restore of a resumed job, or a load that rolls a job back) drops
+both copies, so the job re-anchors: its KL term then pulls toward the loaded
+checkpoint's policy, not toward the run's start model. A later request takes
+the old policy again only when it sets `refresh_old`. A request with `kl_beta`
+above 0 after a first request with `kl_beta` 0 is refused (no reference was
+kept).
+
+The result's `metrics` hold the request's values over every data-parallel rank:
+
+| Metric | Meaning |
+|---|---|
+| `nft_per_item_loss` | Each row's loss, in row order |
+| `nft_item_count`, `nft_items` | The request's rows |
+| `nft_loss_sum`, `nft_policy_loss_sum`, `nft_kl_loss_sum`, `nft_advantage_sum`, `nft_r_sum`, `nft_r_square_sum`, `nft_positive_error_sum`, `nft_negative_error_sum` | The request's totals over its rows |
+| `nft_loss`, `nft_policy_loss`, `nft_kl_loss`, `nft_advantage_mean`, `nft_r_mean`, `nft_r_second_moment`, `nft_positive_error`, `nft_negative_error` | Each total over `nft_item_count` |
+| `nft_objective_batches` | The request's caption groups |
+| `nft_old_refreshed` | 1 when this request set the old policy to the current one, else 0 |
+| `nft_old_refresh_every` | The request's `old_refresh_every`, when it sends one |
+| `nft_kl_reference_step` | With `kl_beta` above 0: the global step whose policy the reference holds, taken at the first `diffusion_nft` request after the job's start or its last checkpoint load |
 
 ---
 
