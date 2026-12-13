@@ -799,6 +799,27 @@ def encoded_media_batch(kwargs: Mapping[str, Any]) -> bool:
 # The file format each kind of media item is sent in.
 MEDIA_FORMATS = {"image": "png", "video": "mp4"}
 
+# A generation caption's framing (Cosmos3's generation tower): the Qwen chat template's user turn and the generation
+# prompt, no system turn. A dropped caption is the framing around an empty caption, so no row has zero caption tokens.
+GENERATION_CAPTION_PREFIX = "<|im_start|>user\n"
+GENERATION_CAPTION_SUFFIX = "<|im_end|>\n<|im_start|>assistant\n"
+# NVIDIA's per-caption token cap (the caption's own tokens; the framing is not counted).
+MAX_GENERATION_CAPTION_TOKENS = 2048
+
+
+def framed_generation_caption(encode: Any, caption: str) -> list[int]:
+    """``caption``'s ids in its chat framing, for a generation batch's ``input_ids`` row.
+
+    ``encode`` turns text into ids with special tokens as written and none added (``MediaTokens.encode``, or
+    ``lambda text: tokenizer.encode(text, add_special_tokens=False)``). The prefix, the caption and the suffix are
+    encoded apart, and the caption keeps at most ``MAX_GENERATION_CAPTION_TOKENS`` ids, so a long caption is cut
+    inside its framing; an empty caption is the framing alone. The SFT and RL generation recipes both frame captions
+    with this function, so a caption has the same ids in both.
+    """
+    body = list(encode(caption))[:MAX_GENERATION_CAPTION_TOKENS] if caption else []
+    return list(encode(GENERATION_CAPTION_PREFIX)) + body + list(encode(GENERATION_CAPTION_SUFFIX))
+
+
 # The Qwen-VL chat framing (Qwen2.5-VL, Qwen3-VL, and models on their chat format such as Cosmos3) of a
 # user turn around one image or video, ending where the assistant's answer starts, and the end of a turn.
 QWEN_VL_USER_PREFIX = "<|im_start|>user\n<|vision_start|>"
