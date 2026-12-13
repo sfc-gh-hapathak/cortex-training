@@ -2193,6 +2193,54 @@ cortex-training --job-id JOB_ID weight-sync \
 See [section 13.5](#135-enable-lora-training-and-adapter-sync) for the complete
 create, train, sync, and generate workflow.
 
+#### A generation-tower LoRA on a vLLM-Omni sampler
+
+A sampling sub-job whose `vllm_config.engine` is `vllm_omni` and whose
+`inference_config.peft_config` is a Cosmos3 generation-tower adapter (its
+`target_modules` a list in which every module is a generation-tower module,
+one whose name has a part ending in `_moe_gen`, such as `q_proj_moe_gen` or
+`mlp_moe_gen.up_proj`) takes the LoRA syncs of a `cosmos3_generator` training
+sub-job ([section 10.7](#107-generation-batches-flow-matching)) differently
+from a text engine. vLLM-Omni's diffusion stage takes no LoRA engine arguments,
+so the server starts the sampler without them, with a policy-sync worker
+extension (`vllm_config.extra_engine_kwargs.worker_extension_cls`) and room for
+two CPU adapters (`max_cpu_loras` 2, unless set). Each `weight_format: "lora"`
+sync is received in the diffusion worker and loaded as a runtime diffusion
+adapter under a new adapter id, the previous one removed, before the next
+request samples.
+
+Any sampling sub-job on `vllm_omni` sets none of the text engine's fields:
+the server refuses, at job create and naming the field, an
+`inference_config.max_seq_len` or a `vllm_config` field other than `engine`,
+`generation_limits`, `guardrails`, `extra_engine_kwargs`, `extra_env` and
+`max_num_seqs` (such as `tensor_parallel_size` or `gpu_memory_utilization`)
+set to a value other than its default. The GPUs one engine spans come from
+`extra_engine_kwargs` (`num_gpus`, or the product of the parallel sizes and
+degrees in `parallel_config` or set flat); `n_gpus` sets the sub-job's GPUs,
+so `n_gpus` 2 with one GPU an engine runs two replicas. A colocated sampling
+and log-probability job on `vllm_omni` is refused, and each request is capped
+by default at 1024x1024 pixels a frame, 253 frames and 100 denoising steps.
+
+Such a sampling sub-job is refused when:
+
+- `target_modules` is a string pattern that names `_moe_gen` modules (list them
+  instead), or mixes generation-tower modules with other modules;
+- `vllm_config.extra_engine_kwargs.worker_extension_cls` names another
+  extension;
+- its diffusion stage has more than one worker: `tensor_parallel_size`,
+  `ulysses_degree`, `ring_degree`, `cfg_parallel_size` or
+  `sequence_parallel_size` above 1 in its `extra_engine_kwargs` or in
+  `extra_engine_kwargs.parallel_config` (scale with more replicas through
+  `n_gpus` instead). A sub-job on the base model is refused at
+  create; one started from a checkpoint is checked when it starts.
+
+A sampling sub-job started from a checkpoint that holds a merged model
+directory (`<tag>/diffusers/`, section 10.7) serves that directory, whose
+weights already hold the adapter: it starts without the extension and refuses
+LoRA syncs. To take a trainer's syncs, start the sampler on the base model.
+Any other model on `vllm_omni` with a `peft_config` gets the text engine's LoRA
+arguments as before.
+
 ### 7.4 Bootstrap router replay
 
 ```json

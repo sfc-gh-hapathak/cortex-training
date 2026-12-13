@@ -6,6 +6,7 @@ The loop runs against a fake client that records every call; the forward-backwar
 
 from __future__ import annotations
 
+import copy
 import importlib
 import json
 
@@ -150,8 +151,10 @@ def test_the_training_sub_job_is_the_generator_lora_file_but_its_optimizer_and_c
     expected = sub_job(generator, "training")["training_config"]
     assert without(training, "optimizer", "gradient_clipping") == without(expected, "optimizer", "gradient_clipping")
     assert sub_job(body, "training") == {**sub_job(generator, "training"), "training_config": training}
-    # The sampling sub-job is the catalog's generator sampling file as is.
-    assert sub_job(body, "sampling") == sub_job(catalog, "sampling")
+    # The sampling sub-job is the catalog's generator sampling file with the guardrail models off.
+    expected_sampling = copy.deepcopy(sub_job(catalog, "sampling"))
+    expected_sampling["inference_config"]["vllm_config"]["guardrails"] = False
+    assert sub_job(body, "sampling") == expected_sampling
     assert body["hardware"] == generator["hardware"]
 
 
@@ -190,6 +193,19 @@ def test_the_sampling_sub_job_sets_no_text_engine_field(prompts_file, max_seq_le
     # max_seq_len= sets the training window only.
     training = sub_job(body, "training")["training_config"]
     assert training["max_seq_len"] == (max_seq_len or 45056)
+
+
+def test_the_sampling_sub_job_is_the_shape_the_vllm_omni_sampler_takes(prompts_file):
+    """No text-engine LoRA argument, guardrails off as the served vLLM-Omni jobs set them, and the adapter as
+    peft_config, which the service turns into the policy-sync worker extension for the per-step LoRA sync."""
+    sampling = sub_job(nft.job_body(t2v.Config(prompts_file=prompts_file)), "sampling")["inference_config"]
+    vllm_config = sampling["vllm_config"]
+    assert vllm_config["engine"] == "vllm_omni"
+    assert vllm_config["guardrails"] is False
+    engine_args = {**vllm_config, **(vllm_config.get("extra_engine_kwargs") or {})}
+    for key in ("enable_lora", "max_lora_rank", "max_loras", "max_cpu_loras", "lora_modules", "worker_extension_cls"):
+        assert key not in engine_args, key
+    assert sampling["peft_config"]["target_modules"] == GEN_TARGETS
 
 
 def test_the_catalog_files_and_other_recipes_are_unchanged(prompts_file):

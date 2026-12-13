@@ -127,7 +127,15 @@ sampler; an engine that spans more GPUs sets them in
 `rl/overrides.json`) sets what DiffusionNFT trains with: AdamW `lr` 3e-5, betas
 (0.9, 0.999), eps 1e-8, no weight decay, and `gradient_clipping` 0. The
 training sub-job is the catalog's generator LoRA training job with only those
-two settings changed. The image entry adds
+two settings changed; the sampling sub-job is the catalog's generator sampling
+job with `vllm_config.guardrails` false (the default loads NVIDIA's gated
+guardrail models at engine start; rollouts are scored by the reward).
+vLLM-Omni's diffusion stage takes no LoRA engine arguments, so the service
+starts this sampler with Arctic's Cosmos3 policy-sync worker extension instead:
+each LoRA `weight_sync` is received in the diffusion worker and served as a
+runtime diffusion LoRA (vLLM-Omni's `add_lora`, a fresh adapter id per step,
+the previous one removed) on every sampling replica, before the next rollout.
+The image entry adds
 [`overrides-lora-t2i.json`](overrides-lora-t2i.json): AdamW `lr` 3e-4 with
 betas (0.9, 0.95).
 
