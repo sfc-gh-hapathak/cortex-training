@@ -16,7 +16,7 @@ type on the command line instead of writing a job file.
 | [Math GRPO](rl_quickstart/README.md) | Reinforcement learning | Hendrycks MATH, MATH-500 |
 | [Geometry3K GRPO](rl_quickstart/geometry_grpo/README.md) | Reinforcement learning on image prompts (experimental) | Geometry3K diagram problems |
 | [Image and video GRPO](rl_quickstart/README.md#image-and-video-questions-cosmos3-nano) | Reinforcement learning on image and video prompts, Cosmos-Reason1's recipe on Cosmos3-Nano | Cosmos-Reason1 RoboVQA |
-| [Cosmos3-Nano DiffusionNFT](rl_quickstart/cosmos3_nft/README.md) (experimental) | Reinforcement learning of a video generation tower's LoRA adapter with DiffusionNFT, on a reward of each generated video | Your own captions |
+| [Cosmos3-Nano DiffusionNFT](rl_quickstart/cosmos3_nft/README.md) (experimental) | Reinforcement learning of a video and image generation tower's LoRA adapter with DiffusionNFT, on a reward of each generated video or image | Your own captions |
 | [On-policy distillation](distillation/README.md) | Multi-turn tool-use distillation from a frozen teacher | Wiki-search trivia |
 | [Inference endpoint](inference/README.md) | Serve, generate, evaluate open weights or a checkpoint | MATH-500, GSM8K, identity |
 | [Model deployment streaming](model_deployment/README.md) | OpenAI-compatible model deployment, streamed chat | Open weights, checkpoints |
