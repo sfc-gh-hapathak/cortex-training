@@ -304,6 +304,7 @@ BUILTIN_REWARDS: dict[str, Reward] = {
 REWARD_PACKAGES: dict[str, tuple[tuple[str, str], ...]] = {
     "jpeg_compressibility": (("PIL", "pillow"),),
     "jpeg_incompressibility": (("PIL", "pillow"),),
+    "luma_rel": (("av", "av"),),
 }
 
 
@@ -321,17 +322,178 @@ def check_reward_packages(name: str) -> None:
 def load_reward(name: str) -> Reward:
     """A built-in reward by name, or ``"package.module:function"`` taking ``(prompt, file_bytes)``.
 
-    A built-in reward's packages (``REWARD_PACKAGES``) are imported here, before a job is created."""
+    A built-in reward's packages (``REWARD_PACKAGES``) are imported here, before a job is created.
+    ``"luma_rel"`` gives a new ``LumaTargetReward`` (its targets live for the run that loads it).
+    """
     if name in BUILTIN_REWARDS:
         check_reward_packages(name)
         return BUILTIN_REWARDS[name]
+    if name == LUMA_REWARD:
+        check_reward_packages(name)
+        return LumaTargetReward()
     module_name, sep, function_name = name.partition(":")
     if not sep or not module_name or not function_name:
-        raise ValueError(f"reward must be one of {sorted(BUILTIN_REWARDS)} or 'package.module:function', got {name!r}")
+        raise ValueError(
+            f"reward must be one of {sorted([*BUILTIN_REWARDS, LUMA_REWARD])} or 'package.module:function', "
+            f"got {name!r}"
+        )
     function = getattr(importlib.import_module(module_name), function_name)
     if not callable(function):
         raise ValueError(f"reward {name!r} is not callable")
     return function
+
+
+# ─── The per-caption luma target reward (luma_rel) ───────────────────────────
+#
+# A sanity reward for the RL plumbing that does not trade motion: minus the distance from a clip's mean luma to its
+# caption's target. The target of a caption is set the first time one of its groups is scored, to that group's mean
+# luma plus LUMA_TARGET_DELTA, capped at LUMA_TARGET_CAP, and then frozen for the run. Selected with
+# ``reward=luma_rel`` (text-to-video only). The -kB ``compressibility`` reward and the default are unchanged.
+
+LUMA_REWARD = "luma_rel"
+LUMA_TARGET_DELTA = 0.10
+LUMA_TARGET_CAP = 0.85
+# Rec. 601 luma weights of R, G and B.
+LUMA_WEIGHTS = (0.299, 0.587, 0.114)
+
+
+def decode_video_frames(data: bytes) -> Any:
+    """The frames of the video file ``data`` (any container PyAV reads), as a ``[T, H, W, 3]`` uint8 RGB array."""
+    import io
+
+    import av
+    import numpy as np
+
+    with av.open(io.BytesIO(data)) as container:
+        frames = [frame.to_ndarray(format="rgb24") for frame in container.decode(video=0)]
+    if not frames:
+        raise ValueError("the video file holds no frames")
+    return np.stack(frames)
+
+
+def mean_luma(frames: Any) -> float:
+    """The mean Rec. 601 luma, in ``[0, 1]``, of ``[T, H, W, 3]`` uint8 RGB frames."""
+    import numpy as np
+
+    x = np.asarray(frames, dtype=np.float32) / 255.0
+    r, g, b = LUMA_WEIGHTS
+    return float((r * x[..., 0] + g * x[..., 1] + b * x[..., 2]).mean())
+
+
+def clip_stats(frames: Any, data: bytes) -> dict[str, float]:
+    """The guard metrics of one clip, from its decoded ``frames`` and its file ``data``.
+
+    ``luma``: the mean luma in ``[0, 1]``; ``motion``: the mean absolute difference of consecutive frames (RGB in
+    ``[0, 1]``; 0 for a one-frame clip); ``frame_var``: the mean over frames of each frame's pixel variance (RGB in
+    ``[0, 1]``); ``kB``: the file's size in kB (what ``compressibility`` scores); ``clamped``: the share of pixel
+    values at 0 or 255.
+    """
+    import numpy as np
+
+    u8 = np.asarray(frames)
+    if u8.dtype != np.uint8 or u8.ndim != 4 or u8.shape[-1] != 3 or u8.shape[0] < 1:
+        raise ValueError(f"frames must be [T, H, W, 3] uint8, got {u8.dtype} {u8.shape}")
+    x = u8.astype(np.float32) / 255.0
+    motion = float(np.abs(np.diff(x, axis=0)).mean()) if x.shape[0] > 1 else 0.0
+    frame_var = float(x.reshape(x.shape[0], -1).var(axis=1).mean())
+    clamped = float(((u8 == 0) | (u8 == 255)).mean())
+    return {
+        "luma": mean_luma(u8),
+        "motion": motion,
+        "frame_var": frame_var,
+        "kB": len(data) / 1000.0,
+        "clamped": clamped,
+    }
+
+
+def luma_target(lumas: Sequence[float], *, delta: float = LUMA_TARGET_DELTA, cap: float = LUMA_TARGET_CAP) -> float:
+    """A caption's target from its first scored group's lumas: their mean plus ``delta``, capped at ``cap``."""
+    values = [float(value) for value in lumas]
+    if not values or not all(math.isfinite(value) for value in values):
+        raise ValueError(f"a luma target needs finite lumas, got {values}")
+    return min(statistics.fmean(values) + delta, cap)
+
+
+class LumaTargetReward:
+    """The ``luma_rel`` reward: ``-|clip mean luma - target|``, with one frozen target per caption.
+
+    The target of a caption is set by the first group of it that ``score_group`` sees (``luma_target`` of that
+    group's lumas, before the group's rewards are computed) and never changes after. ``targets`` maps each caption to
+    its target. The training loop holds one instance for the run.
+    ``on_target`` is called as ``(caption, target)`` when a target is set.
+    """
+
+    group_reward = True
+
+    def __init__(
+        self,
+        *,
+        delta: float = LUMA_TARGET_DELTA,
+        cap: float = LUMA_TARGET_CAP,
+        on_target: Callable[[str, float], None] | None = None,
+    ) -> None:
+        for name, value in (("delta", delta), ("cap", cap)):
+            if isinstance(value, bool) or not isinstance(value, (int, float)) or not math.isfinite(value):
+                raise ValueError(f"luma {name} must be a finite number, got {value!r}")
+        if not 0.0 < cap <= 1.0:
+            raise ValueError(f"luma cap must be in (0, 1], got {cap}")
+        self.delta = float(delta)
+        self.cap = float(cap)
+        self.targets: dict[str, float] = {}
+        self.on_target = on_target
+
+    def rewards_from_lumas(self, caption: str, lumas: Sequence[float]) -> list[float]:
+        """The rewards of one group of ``caption`` from its clips' lumas, setting the caption's target first if it
+        has none."""
+        values = [float(value) for value in lumas]
+        if caption not in self.targets:
+            self.targets[caption] = luma_target(values, delta=self.delta, cap=self.cap)
+            if self.on_target is not None:
+                self.on_target(caption, self.targets[caption])
+        target = self.targets[caption]
+        return [-abs(value - target) for value in values]
+
+    def score_group(self, caption: str, files: Sequence[bytes]) -> tuple[list[float], list[dict[str, float]]]:
+        """The rewards and ``clip_stats`` of one group of ``caption``'s clips (their files), from one decode each."""
+        stats = [clip_stats(decode_video_frames(data), data) for data in files]
+        return self.rewards_from_lumas(caption, [row["luma"] for row in stats]), stats
+
+    def __call__(self, prompt: str, data: bytes) -> float:
+        """One clip's reward against its caption's frozen target; a caption with no target yet is refused (its
+        first group must go through ``score_group``)."""
+        if prompt not in self.targets:
+            raise ValueError(f"caption {prompt!r} has no luma target yet; score its first group with score_group")
+        return -abs(mean_luma(decode_video_frames(data)) - self.targets[prompt])
+
+
+def is_group_reward(reward: Any) -> bool:
+    """Whether ``reward`` scores a caption's group at once (``score_group``), as ``LumaTargetReward`` does."""
+    return bool(getattr(reward, "group_reward", False))
+
+
+def score_groups(
+    reward: Any, captions: Sequence[str], files: Sequence[bytes], group_size: int
+) -> tuple[list[float], list[dict[str, float]]]:
+    """A group reward's rewards and clip stats for a step's rollouts: ``group_size`` consecutive copies of each
+    caption, scored group by group in order (so a caption's first group sets its target)."""
+    if group_size < 1 or len(captions) % group_size or len(captions) != len(files):
+        raise ValueError(f"{len(captions)} captions and {len(files)} files do not split into groups of {group_size}")
+    rewards: list[float] = []
+    stats: list[dict[str, float]] = []
+    for start in range(0, len(captions), group_size):
+        group = captions[start : start + group_size]
+        if len(set(group)) != 1:
+            raise ValueError(f"a group must hold one caption, got {sorted(set(group))}")
+        group_rewards, group_stats = reward.score_group(group[0], files[start : start + group_size])
+        rewards.extend(float(value) for value in group_rewards)
+        stats.extend(group_stats)
+    return rewards, stats
+
+
+CLIP_METRICS = ("luma", "motion", "frame_var", "kB", "clamped")
+# Files a group-reward run writes in its log_path: every clip's stats, and the frozen targets.
+CLIPS_FILE = "clips.jsonl"
+LUMA_TARGETS_FILE = "luma_targets.json"
 
 
 # Added to a group's standard deviation, so a group of near-equal rewards keeps small advantages.
@@ -628,6 +790,20 @@ def train(
     check_config(config)
     settings = nft_settings(config)
     reward = load_reward(config.reward)
+    group_reward = is_group_reward(reward)
+    log_dir = Path(config.log_path)
+    if group_reward:
+        if kind != "video":
+            raise ValueError(f"reward {config.reward!r} scores decoded video frames; it is text-to-video only")
+        log_dir.mkdir(parents=True, exist_ok=True)
+        targets_path = log_dir / LUMA_TARGETS_FILE
+
+        def save_targets(caption: str, target: float) -> None:
+            logger.info("luma target of %r: %.4f (frozen)", caption, target)
+            targets_path.write_text(json.dumps(reward.targets, indent=1, sort_keys=True), encoding="utf-8")
+
+        reward.on_target = save_targets
+        (log_dir / CLIPS_FILE).write_text("", encoding="utf-8")  # this run's clips only: a reused log_path starts empty
     prompt_list = load_prompts(config.prompts_file)
     prompts = PromptStream(prompt_list, config.seed)
     if config.prompts_per_step > 1 and len(prompt_list) < 2:
@@ -665,7 +841,13 @@ def train(
             if len(results) != batch_size:
                 raise RuntimeError(f"asked for {batch_size} rollouts, got {len(results)} results")
             files = [rollout_file(result, kind, index) for index, result in enumerate(results)]
-            rewards = [float(reward(caption, file.numpy().tobytes())) for caption, file in zip(captions, files)]
+            clips: list[dict[str, float]] = []
+            if group_reward:
+                rewards, clips = score_groups(
+                    reward, captions, [file.numpy().tobytes() for file in files], config.group_size
+                )
+            else:
+                rewards = [float(reward(caption, file.numpy().tobytes())) for caption, file in zip(captions, files)]
             advantages = group_advantages(
                 rewards, config.group_size, low=settings.advantage_low, high=settings.advantage_high
             )
@@ -702,6 +884,15 @@ def train(
                 "rollouts/total": batch_size,
                 "train/avg_loss": float(fwd_bwd["avg_loss"]),
             }
+            if clips:
+                for name in CLIP_METRICS:
+                    metrics[f"clip/{name}"] = statistics.fmean(row[name] for row in clips)
+                metrics["reward/luma_target"] = statistics.fmean(reward.targets[caption] for caption in captions)
+                with open(log_dir / CLIPS_FILE, "a", encoding="utf-8") as handle:
+                    for index, (caption, seed, value, row) in enumerate(zip(captions, seeds, rewards, clips)):
+                        record = {"step": step, "index": index, "caption": caption, "seed": seed, "reward": value}
+                        record.update(target=reward.targets[caption], **row)
+                        handle.write(json.dumps(record) + "\n")
             metrics.update(fwd_bwd.get("metrics") or {})
             metrics.update(step_result.get("metrics") or {})
             metrics["time/total"] = time.time() - t_start

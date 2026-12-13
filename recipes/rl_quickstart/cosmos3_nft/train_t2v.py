@@ -52,7 +52,9 @@ class Config:
     flow_shift: float | None = None
     resolution: str | None = None
 
-    # "compressibility", "incompressibility", or "package.module:function" taking (prompt, file_bytes).
+    # "compressibility", "incompressibility", "luma_rel" (minus the distance of a clip's mean luma to its caption's
+    # target, its first group's mean + 0.10 capped at 0.85, then frozen; see nft.LumaTargetReward), or
+    # "package.module:function" taking (prompt, file_bytes).
     reward: str = "compressibility"
     # Chance that a caption group's caption is dropped (all its rows take the framed empty caption); a group right
     # after a dropped one is kept, so the two stay separate objective batches.

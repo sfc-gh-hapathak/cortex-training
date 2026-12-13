@@ -26,14 +26,15 @@ run on the service. See [`nft.py`](nft.py) for the loop.
 From the repository root, after the [examples prerequisites](../../README.md#prerequisites):
 
 ```bash
-uv pip install chz transformers pillow
+uv pip install chz transformers pillow av
 python -m recipes.rl_quickstart.cosmos3_nft.train_t2v prompts_file=prompts.jsonl   # videos
 python -m recipes.rl_quickstart.cosmos3_nft.train_t2i prompts_file=prompts.jsonl   # images
 ```
 
-`pillow` is for the image entry's default reward (`jpeg_compressibility`); a
-run whose reward needs a package that is not installed stops before its job is
-created, naming the package.
+`pillow` is for the image entry's default reward (`jpeg_compressibility`) and
+`av` (PyAV) for the video entry's `reward=luma_rel`; a run whose reward needs a
+package that is not installed stops before its job is created, naming the
+package.
 
 `prompts.jsonl` holds one caption per line: `{"prompt": "a lighthouse at dusk, waves breaking on the rocks"}`.
 A caption that appears twice is kept once. With `prompts_per_step` above 1 the
@@ -56,7 +57,7 @@ The video entry's arguments (the image entry's follow the table):
 | `flow_shift=` | the resolution's training shift | 3, 5 and 10 at 256, 480 and 720 lines |
 | `resolution=` | the shorter side of `size` | The training resolution: `256`, `480` or `720` |
 | `seed=` | 42 | Base of the rollout seeds (every rollout of a run gets its own) and of the caption order |
-| `reward=` | `compressibility` | `compressibility` (minus the MP4's size in kB), `incompressibility`, or `package.module:function` taking `(prompt, file_bytes)` and returning a float |
+| `reward=` | `compressibility` | `compressibility` (minus the MP4's size in kB), `incompressibility`, `luma_rel` (per-caption luma target, below), or `package.module:function` taking `(prompt, file_bytes)` and returning a float |
 | `caption_dropout=` | 0 | Chance that a caption group's caption is replaced by the empty caption, on all of the group's rows; a group right after a dropped one is kept |
 | `refresh_old_every=` | 10 | The old policy is set to the current one every this many steps, from the first |
 | `nft_beta=`, `nft_kl_beta=`, `nft_policy_loss_scale=` | 1.0, 1.0, 5.0 | DiffusionNFT's mixing, KL and policy-loss weights |
@@ -83,6 +84,17 @@ AdamW at `lr` 3e-4 with betas (0.9, 0.95); `lr=` still overrides it.
 The default rewards are DDPO's compressibility rewards: minus the MP4's size
 for a video, minus the decoded image's JPEG size for an image. They are
 stand-ins that need no reward model; pass your own with `reward=`.
+
+`reward=luma_rel` (text to video only) is a sanity reward that does not trade
+motion for file size: minus the distance from a clip's mean luma (Rec. 601, in
+[0, 1], over its decoded frames) to its caption's target. A caption's target is
+set the first time one of its groups is scored, to that group's mean luma plus
+0.10, capped at 0.85, and is then frozen for the run (written to
+`log_path/luma_targets.json`). Each step also logs, from the same decoded
+frames, `clip/luma`, `clip/motion` (mean absolute frame difference),
+`clip/frame_var`, `clip/kB` and `clip/clamped` (share of pixel values at 0 or
+255), and appends every clip's row to `log_path/clips.jsonl`, which the run
+empties when it starts. Decoding needs PyAV (`av`).
 
 ### Whose defaults
 
