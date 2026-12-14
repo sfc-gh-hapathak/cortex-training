@@ -29,6 +29,9 @@ SNOWFLAKE_REQUEST_ID_HEADER = "x-snowflake-request-id"
 _TOKEN_TYPE_HEADER = "X-Snowflake-Authorization-Token-Type"
 _PAT_TOKEN_TYPE = "PROGRAMMATIC_ACCESS_TOKEN"
 
+# The service's codes for an expired session token: sign in again, then retry once.
+SESSION_EXPIRED_CODES = frozenset({"390111", "390112", "390114"})
+
 # The attributes the client sets on the HTTP errors it raises (see attach()).
 SERVER_ERROR_ATTRIBUTES = ("server_code", "server_message", "snowflake_request_id", "explanation")
 
@@ -72,6 +75,49 @@ def sent_pat(response: Any, fallback_headers: Any = None) -> bool:
     """
     headers = getattr(getattr(response, "request", None), "headers", None) or fallback_headers or {}
     return headers.get(_TOKEN_TYPE_HEADER) == _PAT_TOKEN_TYPE
+
+
+def is_auth_expired(status_code: int, body: Any) -> bool:
+    """Whether an answer rejected the request's token as expired, so one refresh and retry may help.
+
+    ``body`` is the parsed JSON body, or its text or bytes, or None.
+
+    - An error status (400 or more): true for a service error code in
+      :data:`SESSION_EXPIRED_CODES` anywhere in the body, as the service may
+      wrap it, or for a bare 401 with no error code at all. A 401 with another
+      code is a different refusal, and must not turn into a reconnect loop.
+    - Any other status (such as a 200): true only for an expired code at the
+      body's top level, as ``code``, ``error_code``, or the code of a top-level
+      ``error`` object. A normal answer that quotes such a code in its text or
+      data is not an expiry.
+    """
+    if isinstance(body, (str, bytes, bytearray)):
+        try:
+            body = json.loads(body)
+        except ValueError:
+            body = None
+    if status_code < 400:
+        return any(str(code) in SESSION_EXPIRED_CODES for code in _top_level_codes(body))
+    structured_code_seen = False
+    for candidate in iter_error_dicts(body):
+        code = candidate.get("code") or candidate.get("error_code")
+        if code is None:
+            continue
+        structured_code_seen = True
+        if str(code) in SESSION_EXPIRED_CODES:
+            return True
+    return status_code == 401 and not structured_code_seen
+
+
+def _top_level_codes(body: Any) -> list[Any]:
+    """The error codes a body carries itself: its own, and its top-level ``error`` object's."""
+    if not isinstance(body, dict):
+        return []
+    codes = [body.get("code") or body.get("error_code")]
+    error = body.get("error")
+    if isinstance(error, dict):
+        codes.append(error.get("code") or error.get("error_code"))
+    return [code for code in codes if code is not None]
 
 
 def iter_error_dicts(value: Any, *, depth: int = 0) -> Iterator[dict]:

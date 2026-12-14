@@ -80,6 +80,9 @@ class ResolvedConnection:
     schema: str | None
     verify_ssl: bool
     pat: str | None = field(default=None, repr=False)
+    # The Snowflake connection profile the client signed in with; None for a PAT
+    # connection (an old JSON config, the CI variables, --host/--pat) or a base_url.
+    profile: str | None = None
 
     def describe(self) -> str:
         """Return a log line naming the target and the source, never the token."""
@@ -108,8 +111,10 @@ def resolve_connection(
     client = _cli.build_client(args, CortexTrainingClient)
     for note in args._deprecations:
         logger.warning("%s", note)
+    profile = None
     if args.use_connection_profile:
         resolution = getattr(args, "resolution", None) or _cli._picker_choice(args)
+        profile = resolution.profile
         # A profile that signs in with a PAT holds the same token an old JSON file did.
         pat = profile_pat(resolution.profile) if resolution.profile else resolution.pat
     else:
@@ -122,6 +127,7 @@ def resolve_connection(
         schema=client.schema,
         verify_ssl=not args.no_verify_ssl,
         pat=pat,
+        profile=profile,
     )
 
 
@@ -178,14 +184,30 @@ def _resolved_args(
 
 
 def profile_pat(profile: str) -> str | None:
-    """The programmatic access token ``profile`` signs in with, or None if it signs in another way."""
+    """The programmatic access token ``profile`` signs in with, or None if it signs in another way.
+
+    Like the Connector, ``token_file_path`` wins over ``token``: the token is that
+    file's contents (stripped here). A file that can't be read, or is empty, raises
+    ValueError naming the file, never its contents.
+    """
     from cortex_training import _profiles
 
     values = _profiles.read_profiles().get(profile) or {}
+    if str(values.get("authenticator") or "").strip().lower() != "programmatic_access_token":
+        return None
+    token_file = values.get("token_file_path")
+    if isinstance(token_file, str) and token_file.strip():
+        # Opened as the Connector opens it (no ~ expansion), so both read the same file.
+        try:
+            with open(token_file, encoding="utf-8") as f:
+                token = f.read().strip()
+        except OSError as exc:
+            raise ValueError(f"profile {profile!r}: can't read its token_file_path {token_file}: {exc.strerror}") from exc
+        if not token:
+            raise ValueError(f"profile {profile!r}: its token_file_path {token_file} is empty")
+        return token
     token = values.get("token")
-    if str(values.get("authenticator") or "").strip().lower() == "programmatic_access_token" and isinstance(token, str):
-        return token.strip() or None
-    return None
+    return (token.strip() or None) if isinstance(token, str) else None
 
 
 @dataclass(frozen=True)

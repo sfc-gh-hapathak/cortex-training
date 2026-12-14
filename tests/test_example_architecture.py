@@ -17,6 +17,8 @@ EXAMPLES = REPO_ROOT / "recipes"
 RL_OVERRIDES = EXAMPLES / "rl_quickstart" / "overrides.json"
 SFT_OVERRIDES = EXAMPLES / "sft_quickstart" / "overrides.json"
 DARE_OVERRIDES = EXAMPLES / "sft_quickstart" / "dare" / "overrides.json"
+CAPTAIN_OVERRIDES = EXAMPLES / "sft_quickstart" / "captain" / "overrides.json"
+GEOMETRY_OVERRIDES = EXAMPLES / "rl_quickstart" / "geometry_grpo" / "overrides.json"
 
 # Each runnable recipe and the folder that holds its entry point, task,
 # metadata and data.
@@ -25,7 +27,9 @@ EXAMPLE_FOLDERS = (
     "sft_quickstart/custom_loss",
     "dpo_quickstart",
     "sft_quickstart/dare",
+    "sft_quickstart/captain",
     "rl_quickstart/math_grpo",
+    "rl_quickstart/geometry_grpo",
     "inference",
     "model_deployment",
     "distillation",
@@ -56,6 +60,12 @@ def _import_example(module_name: str):
             "MathTask",
             "recipes.rl_quickstart.math_grpo.task",
         ),
+        (
+            "recipes.rl_quickstart.runner",
+            "recipes.rl_quickstart.geometry_grpo.train",
+            "GeometryTask",
+            "recipes.rl_quickstart.geometry_grpo.task",
+        ),
     ],
 )
 def test_task_entrypoints_call_shared_runner(runner_name, task_name, task_type, task_module):
@@ -69,7 +79,11 @@ def test_task_entrypoints_call_shared_runner(runner_name, task_name, task_type, 
 
 @pytest.mark.parametrize(
     "module_name",
-    ["recipes.sft_quickstart.conversational.train", "recipes.rl_quickstart.math_grpo.train"],
+    [
+        "recipes.sft_quickstart.conversational.train",
+        "recipes.rl_quickstart.math_grpo.train",
+        "recipes.rl_quickstart.geometry_grpo.train",
+    ],
 )
 def test_entrypoints_do_not_re_export_helpers(module_name):
     module = _import_example(module_name)
@@ -351,6 +365,32 @@ def _by_job_type(body: dict) -> dict:
 
 
 @pytest.mark.parametrize(
+    ("model", "lora", "lr", "expected"),
+    [
+        ("Qwen/Qwen3.8-27B", False, None, 3e-6),
+        ("Qwen/Qwen3.8-27B", False, 1e-5, 1e-5),
+        ("Qwen/Qwen3-8B", True, None, None),
+    ],
+)
+def test_full_weight_rl_runs_default_to_the_rl_learning_rate(model, lora, lr, expected):
+    utils = _import_example("recipes.utils")
+    body = _job_body("recipes.rl_quickstart.math_grpo.train", model=model, lora=lora, lr=lr)
+    catalog = utils.make_config(model, "standard", lora=lora, rl=True, overrides=[RL_OVERRIDES])
+
+    optimizer = _sub_job(body, "training")["training_config"]["optimizer"]
+    catalog_lr = _sub_job(catalog, "training")["training_config"]["optimizer"]["lr"]
+    assert optimizer["lr"] == (catalog_lr if expected is None else expected)
+
+
+def test_a_full_weight_job_config_run_keeps_the_file_learning_rate():
+    path = REPO_ROOT / "model-catalog" / "models" / "qwen3.8-27b" / "standard" / "h200-training-full.json"
+    body = _job_body("recipes.rl_quickstart.math_grpo.train", job_config=str(path), model="Qwen/Qwen3.8-27B", lora=False)
+
+    file_lr = json.loads(path.read_text())["sub_job_configs"][0]["training_config"]["optimizer"]["lr"]
+    assert _sub_job(body, "training")["training_config"]["optimizer"]["lr"] == file_lr
+
+
+@pytest.mark.parametrize(
     ("model", "context", "lora"),
     [("Qwen/Qwen3-8B", "standard", True), ("Qwen/Qwen3.6-35B-A3B", "long", False)],
 )
@@ -408,8 +448,8 @@ def test_overrides_json_sits_between_the_catalog_and_the_command_line(tmp_path):
 
 def test_every_example_ships_an_overrides_file_with_a_comment():
     # Every example ships an overrides.json carrying a human "_comment"; SFT and
-    # inference are comment-only (no real overrides), RL, distillation and DARE
-    # also carry their real settings.
+    # inference are comment-only (no real overrides), RL, distillation, DARE and
+    # CaPtain also carry their real settings.
     sft = SFT_OVERRIDES
     inference = EXAMPLES / "inference" / "overrides.json"
     distillation_overrides = EXAMPLES / "distillation" / "overrides.json"
@@ -420,6 +460,8 @@ def test_every_example_ships_an_overrides_file_with_a_comment():
         inference,
         distillation_overrides,
         DARE_OVERRIDES,
+        CAPTAIN_OVERRIDES,
+        GEOMETRY_OVERRIDES,
         dflash2_overrides,
     }
 
@@ -427,13 +469,24 @@ def test_every_example_ships_an_overrides_file_with_a_comment():
         data = json.loads(path.read_text())
         assert set(data) == {"_comment"} and isinstance(data["_comment"], str) and data["_comment"]
 
-    for path in (RL_OVERRIDES, distillation_overrides, DARE_OVERRIDES, dflash2_overrides):
+    for path in (
+        RL_OVERRIDES,
+        distillation_overrides,
+        DARE_OVERRIDES,
+        CAPTAIN_OVERRIDES,
+        GEOMETRY_OVERRIDES,
+        dflash2_overrides,
+    ):
         assert isinstance(json.loads(path.read_text()).get("_comment"), str)
 
     dare = json.loads(DARE_OVERRIDES.read_text())
     ds_batch_fields = {"train_batch_size": None, "train_micro_batch_size_per_gpu": None, "gradient_accumulation_steps": None}
     assert dare["sub_job_configs"] == [
         {"job_type": "training", "training_config": {"n_gpus": 8, "ds_config": ds_batch_fields}}
+    ]
+    geometry = json.loads(GEOMETRY_OVERRIDES.read_text())
+    assert geometry["sub_job_configs"] == [
+        {"job_type": "training", "training_config": {"mb_spec": {"max_tokens_per_mb": 32768}}}
     ]
 
     override = json.loads(RL_OVERRIDES.read_text())
@@ -642,7 +695,7 @@ class _EmptyTask:
         return type("Dataset", (), {"train": [], "test": None})()
 
 
-def _run_rl_example(monkeypatch, tmp_path, events, *, fail=None, renderer_error=None, **settings):
+def _run_rl_example(monkeypatch, tmp_path, events, *, fail=None, renderer_error=None, renderers=None, **settings):
     """Run the RL example's ``train`` with no steps against a fake client."""
     runner = _import_example("recipes.rl_quickstart.runner")
     module = _import_example("recipes.rl_quickstart.math_grpo.train")
@@ -653,7 +706,9 @@ def _run_rl_example(monkeypatch, tmp_path, events, *, fail=None, renderer_error=
         events.append("record")
         return record(config, body)
 
-    def build_renderer(model_name):
+    def build_renderer(model_name, renderer_name=None):
+        if renderers is not None:
+            renderers.append(renderer_name)
         if renderer_error is not None:
             raise renderer_error
         renderer = type("Renderer", (), {"get_stop_sequences": lambda self: ["<|im_end|>"]})()
@@ -683,6 +738,13 @@ def test_rl_example_records_the_generated_body_before_it_submits(tmp_path, monke
     # The record is written before the job is submitted, not after it reaches running.
     assert events == ["record", "create", "wait", "cancel"]
     assert json.loads(path.read_text()) == runner.job_body(module.Config(config="unused"))
+
+
+@pytest.mark.parametrize("renderer_name", [None, "qwen3"])
+def test_rl_example_passes_renderer_name_to_the_renderer(tmp_path, monkeypatch, renderer_name):
+    renderers: list[str | None] = []
+    _run_rl_example(monkeypatch, tmp_path, [], renderers=renderers, renderer_name=renderer_name)
+    assert renderers == [renderer_name]
 
 
 def test_the_record_router_replay_caps_are_the_fixed_defaults(tmp_path, monkeypatch):
@@ -793,7 +855,7 @@ def test_rl_weight_sync_format_applies_to_full_parameter_runs(tmp_path, monkeypa
     tokenizer = type("Tokenizer", (), {"pad_token_id": 0, "eos_token_id": 0})()
     ml_logger = type("Logger", (), {"log_metrics": lambda self, *args, **kwargs: None, "close": lambda self: None})()
     monkeypatch.setattr(runner, "CONFIGS_DIR", tmp_path / "configs")
-    monkeypatch.setattr(runner, "build_renderer", lambda model_name: (tokenizer, renderer, "fake"))
+    monkeypatch.setattr(runner, "build_renderer", lambda model_name, renderer_name=None: (tokenizer, renderer, "fake"))
     monkeypatch.setattr(runner, "make_client", lambda config_path, connection=None, **kw: _RolloutClient([]))
     monkeypatch.setattr(runner, "setup_logging", lambda *args, **kwargs: ml_logger)
     monkeypatch.setattr(runner, "sequence_from_rollout", lambda prompt, sampled, *, advantage: (prompt, sampled))
@@ -1130,6 +1192,7 @@ def test_task_modules_are_entrypoints(relative_path):
     [
         ("recipes/sft_quickstart/runner.py", "recipes.sft_quickstart.conversational"),
         ("recipes/rl_quickstart/runner.py", "recipes.rl_quickstart.math_grpo"),
+        ("recipes/rl_quickstart/runner.py", "recipes.rl_quickstart.geometry_grpo"),
         ("recipes/distillation/runner.py", ".tasks."),
     ],
 )
