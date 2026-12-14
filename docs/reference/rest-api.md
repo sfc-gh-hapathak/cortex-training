@@ -4282,7 +4282,11 @@ so a deployment using a model or GPU shape this client does not know about is
 still listed. A record is rejected only if
 it is malformed: non-positive counts,
 `n_gpus != num_replicas * tensor_parallel_size`, or
-`max_seq_len != max_model_len`.
+`max_seq_len != max_model_len`. `list_model_deployments` leaves out, with a
+warning, a record whose sub-job isn't a deployment configuration this client
+reads (a single `SAMPLING` sub-job whose `inference_config.deployment_class` is
+`EVALUATION` or `PRODUCTION`), so one such record doesn't fail the whole list. Reading that record by ID still
+raises "not a model deployment".
 
 `list --status STATUS` (repeatable, case-insensitive) keeps only deployments in
 the given statuses; an unknown status is rejected.

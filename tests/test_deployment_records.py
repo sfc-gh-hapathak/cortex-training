@@ -178,6 +178,28 @@ def test_drop_by_name_still_needs_only_the_delete():
     assert_no_job_access(instance)
 
 
+def test_list_skips_a_record_with_an_unreadable_deployment_configuration(caplog):
+    other_id = "sf-ct-32345678-1234-4234-8234-123456789abc"
+    unreadable = {
+        **deployment_record(),
+        "model_id": other_id,
+        "sub_jobs": [
+            {
+                "job_type": "INFERENCE_DEPLOYMENT",
+                "deployment_config": {"system": {"deployment_class": "PRODUCTION"}},
+            }
+        ],
+    }
+    instance = api_client(response({"deployments": [unreadable, deployment_record()]}))
+
+    with caplog.at_level(logging.WARNING, logger="cortex_training"):
+        [record] = instance.list_model_deployments()
+
+    assert record["deployment"] == DEPLOYMENT_ID
+    assert f"skipping deployment {other_id!r}" in caplog.text
+    assert_no_job_access(instance)
+
+
 def test_explicitly_disabled_list_falls_back_to_the_legacy_job_list():
     instance = api_client(disabled())
     instance.list_jobs.side_effect = None

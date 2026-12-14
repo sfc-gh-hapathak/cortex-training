@@ -1231,7 +1231,9 @@ entry also includes `class`, its `name` when available, and `model` as
 deployments whose MODEL DEPLOYMENT the current role can see, even when the
 role can't see the backing job. The client reads every page before filtering.
 When deployment listing isn't enabled, the client uses the job list and can
-show only deployments whose jobs the role can see.
+show only deployments whose jobs the role can see. A deployment this client
+version can't read is left out, with a warning on stderr; upgrade
+cortex-training to list it.
 
 `--status` (repeatable, case-insensitive) keeps only `PENDING`, `INITIALIZING`, `READY`,
 `FAILED`, `DROPPING`, `DROPPED`, `TERMINATED`, or `UNKNOWN` deployments:
