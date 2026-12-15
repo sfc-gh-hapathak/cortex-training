@@ -82,9 +82,7 @@ base_url = ready["base_url"]
 Pass the deployment ID as `model`. On this schema route (an `EVALUATION`
 deployment's `base_url`), a deployment accepts your profile's Snowflake session
 token, which `cortex_training.credentials` provides for any profile (a PAT, a
-key pair, SSO), and signs in again when it expires. A `PRODUCTION` deployment
-is called through AI Gateway instead, which hasn't been checked with a session
-token yet; use a PAT there:
+key pair, SSO), and signs in again when it expires:
 
 ```python
 import requests
@@ -182,7 +180,7 @@ say why.
 cortex-training model-deployment drop sf-ct-DEPLOYMENT_UUID
 ```
 
-`drop` by ID is safe to retry. A deployment that already failed or terminated holds
+`drop` is safe to retry. A deployment that already failed or terminated holds
 no GPUs and reports `"dropped": false` with its status.
 
 ## Reference

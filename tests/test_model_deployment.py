@@ -214,11 +214,7 @@ def test_checkpoint_spec_translates_only_public_checkpoint_identity():
         (lambda value: value.update(extra=True), "unsupported field"),
         (
             lambda value: value["deployment"].update({"class": "PRODUCTION"}),
-            "a PRODUCTION deployment needs a 'checkpoint' or 'registry_model' source",
-        ),
-        (
-            lambda value: value["deployment"].update({"class": "STAGING"}),
-            'deployment.class must be "EVALUATION" or "PRODUCTION"',
+            'deployment.class must be "EVALUATION"; only EVALUATION is supported today',
         ),
         (
             lambda value: value["source"].update(stage_credentials={"token": "x"}),
@@ -403,18 +399,13 @@ def test_public_model_deployment_helpers_reject_nonopaque_ids(deployment_id, err
 
 
 def client() -> CortexTrainingClient:
-    instance = CortexTrainingClient(
+    return CortexTrainingClient(
         base_url="http://test.local",
         database="DB",
         schema="SCH",
         poll_interval=0.001,
         poll_timeout=0.05,
     )
-    # These existing scenarios exercise the legacy fallback. The enabled and
-    # disabled service routes are covered in test_deployment_records.py.
-    instance._read_deployment_record = MagicMock(return_value=None)
-    instance._list_deployment_records = MagicMock(return_value=None)
-    return instance
 
 
 def test_client_create_model_deployment_posts_existing_create_job_shape():
@@ -636,15 +627,13 @@ def test_drop_rejects_non_deployment_job():
     instance.cancel_job.assert_not_called()
 
 
-def test_drop_sends_the_delete_when_direct_get_says_job_not_found():
-    """The role may own the deployment's record without seeing its job."""
+def test_drop_is_idempotent_when_direct_get_says_job_not_found():
     instance = client()
     response = _server_error_response(404, {"code": "517601"})
     instance.get_job = MagicMock(
         side_effect=requests.exceptions.HTTPError(response=response)
     )
     instance.cancel_job = MagicMock()
-    instance._send = MagicMock()
 
     assert instance.drop_model_deployment(DEPLOYMENT_ID) == {
         "deployment": DEPLOYMENT_ID,
@@ -652,9 +641,6 @@ def test_drop_sends_the_delete_when_direct_get_says_job_not_found():
     }
     instance.get_job.assert_called_once_with(
         JOB_ID, _retry_on=client_module._is_transient_unless_job_not_found
-    )
-    instance._send.assert_called_once_with(
-        "DELETE", f"{instance._prefix}/deployments/{DEPLOYMENT_ID}"
     )
     instance.cancel_job.assert_not_called()
 
@@ -1061,7 +1047,7 @@ def _broken(**changes):
         (_broken(num_replicas=0), "num_replicas must be a positive integer"),
         (_broken(num_replicas=2.5), "num_replicas must be a positive integer"),
         (_broken(num_replicas=True), "num_replicas must be a positive integer"),
-        (_broken(vllm_config="tp=2"), "vllm_config must be an object"),
+        (_broken(vllm_config=None), "vllm_config is required"),
         (_broken(n_gpus=7.0), "inconsistent replica GPU totals"),
         (_broken(max_model_len=4096.0), "inconsistent sequence lengths"),
         (_broken(model_name=""), "model_name must be a non-empty string"),
@@ -1499,7 +1485,6 @@ def test_drop_of_missing_deployment_makes_one_lookup(monkeypatch):
         404,
         {"code": "517601", "message": f"Training job {JOB_ID} not found in SCH"},
     )
-    instance._session.delete.return_value = _server_error_response(200, {})
     instance.cancel_job = MagicMock()
 
     assert instance.drop_model_deployment(DEPLOYMENT_ID) == {
@@ -1507,7 +1492,6 @@ def test_drop_of_missing_deployment_makes_one_lookup(monkeypatch):
         "dropped": True,
     }
     assert instance._session.get.call_count == 1
-    instance._session.delete.assert_called_once()
     instance.cancel_job.assert_not_called()
 
 
