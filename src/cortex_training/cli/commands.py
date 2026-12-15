@@ -40,11 +40,19 @@ from typing import TextIO
 from cortex_training._job_config import CATALOG_CONTEXTS
 from cortex_training._job_config import CATALOG_HARDWARE
 from cortex_training._job_config import make_catalog_config
+from cortex_training.model_deployment import DEPLOYMENT_STATUSES_WITHOUT_ENDPOINT
 from cortex_training.model_deployment import OUT_BASE_URL
 from cortex_training.model_deployment import OUT_DEPLOYMENT
 from cortex_training.model_deployment import OUT_FAILURE
+from cortex_training.model_deployment import OUT_MODEL
+from cortex_training.model_deployment import OUT_NOTE
+from cortex_training.model_deployment import OUT_NAME
+from cortex_training.model_deployment import OUT_DEPLOYMENT_CLASS
+from cortex_training.model_deployment import PRODUCTION_DEPLOYMENT_CLASS
 from cortex_training.model_deployment import OUT_STATUS
 from cortex_training.model_deployment import ModelDeploymentSpec
+from cortex_training.model_deployment import _check_gateway_option
+from cortex_training.model_deployment import _check_registration_options
 
 logger = logging.getLogger(__name__)
 
@@ -338,13 +346,12 @@ def _add_model_deployment_common_args(parser: argparse.ArgumentParser) -> None:
     )
 
 
-def _add_model_deployment_positional_arg(parser: argparse.ArgumentParser) -> None:
+def _add_model_deployment_positional_arg(
+    parser: argparse.ArgumentParser,
+    help_text: str = "The deployment (currently an sf-ct-<UUID> ID).",
+) -> None:
     """Add the ``DEPLOYMENT`` positional argument naming one model deployment."""
-    parser.add_argument(
-        "deployment",
-        metavar="DEPLOYMENT",
-        help="The deployment (currently an sf-ct-<UUID> ID).",
-    )
+    parser.add_argument("deployment", metavar="DEPLOYMENT", help=help_text)
 
 
 def _add_model_deployment_timeout_arg(parser: argparse.ArgumentParser) -> None:
@@ -373,7 +380,14 @@ For a checkpoint, use:
   "source": {"type": "checkpoint", "job_id": "TRAINING_JOB_UUID",
              "checkpoint_id": "CHECKPOINT_ID"}
 
-Only EVALUATION is supported today. gpu_type is H200, B200, or B300; gpus_per_replica is 1, 2, 4, or 8; and
+For a registered Model Registry version, use:
+  "source": {"type": "registry_model", "model": "DB.SCHEMA.MODEL", "version": "V1"}
+
+class is EVALUATION or PRODUCTION. A PRODUCTION deployment needs a checkpoint or
+registry_model source and a "name" in "deployment" (letters, digits, _ and $,
+not starting with a digit), and uses gpus_per_replica 1; a checkpoint source is
+registered first (JOB_<job>/CP_<checkpoint>, or --model / --version). gpu_type
+is H200, B200, or B300; gpus_per_replica is 1, 2, 4, or 8; and
 min_replicas * gpus_per_replica must be at most 8 or a multiple of 8. Use
 --dry-run to check a spec without creating anything.
 """
@@ -406,6 +420,130 @@ examples:
   cortex-training login --convert-legacy-config ~/ct-config.json
                                    # turn an old JSON config into a profile
 """
+
+
+def _add_model_common_args(parser: argparse.ArgumentParser) -> None:
+    """Add ``--database``, ``--schema``, and ``--compact`` to a ``model`` subcommand."""
+    parser.add_argument(
+        "--database",
+        default=argparse.SUPPRESS,
+        help="Database of the training job and of the model (unless --model names one).",
+    )
+    parser.add_argument(
+        "--schema",
+        default=argparse.SUPPRESS,
+        help="Schema of the training job and of the model (unless --model names one).",
+    )
+    parser.add_argument(
+        "--compact",
+        action="store_true",
+        default=argparse.SUPPRESS,
+        help="Print compact JSON instead of pretty JSON.",
+    )
+
+
+def _add_registration_timeout_arg(parser: argparse.ArgumentParser) -> None:
+    """Add ``--timeout`` for the commands that wait for a registration."""
+    parser.add_argument(
+        "--timeout",
+        dest="registration_timeout",
+        type=float,
+        default=None,
+        metavar="SECONDS",
+        help=(
+            "Seconds to wait for the registration to finish before giving up "
+            "(default: 5700, the registration's own 90-minute timeout plus 5 minutes)."
+        ),
+    )
+
+
+def _add_model_parsers(subparsers) -> None:
+    """Add the ``model`` command group: register, wait, cancel, list, drop."""
+    model = subparsers.add_parser(
+        "model",
+        help="Register training checkpoints as Model Registry versions, and manage them.",
+    )
+    commands = model.add_subparsers(dest="model_command", required=True)
+
+    register = commands.add_parser(
+        "register",
+        help="Register a saved weights-only checkpoint as a model version.",
+        description=(
+            "Register a completed weights-only checkpoint as a Snowflake Model "
+            "Registry version. Without --model and --version the version is "
+            "JOB_<job>/CP_<checkpoint>, in the job's database and schema; a "
+            "checkpoint ID that already starts with cp_ gets no second prefix. "
+            "Prints the registration's operation ID; --wait waits for it to finish."
+        ),
+    )
+    _add_model_common_args(register)
+    register.add_argument("--job", dest="job_id", required=True, help="The training job ID.")
+    register.add_argument(
+        "--checkpoint", dest="checkpoint_id", required=True, help="The saved checkpoint ID."
+    )
+    register.add_argument(
+        "--model", help="Target model, [[database.]schema.]name. Created if it does not exist."
+    )
+    register.add_argument("--version", dest="model_version", help="Target version name.")
+    register.add_argument("--comment", help="Comment stored on the new version.")
+    register.add_argument(
+        "--wait", action="store_true", help="Wait until the registration finishes."
+    )
+    _add_registration_timeout_arg(register)
+
+    wait = commands.add_parser(
+        "wait", help="Wait for a registration to finish and print its result."
+    )
+    _add_model_common_args(wait)
+    _add_registration_timeout_arg(wait)
+    wait.add_argument("operation", metavar="OPERATION", help="The registration's operation ID.")
+
+    cancel = commands.add_parser(
+        "cancel",
+        help=(
+            "Cancel a running registration and wait for its final status. A cancelled "
+            "registration leaves nothing behind; one that already finished keeps its version."
+        ),
+    )
+    _add_model_common_args(cancel)
+    _add_registration_timeout_arg(cancel)
+    cancel.add_argument("operation", metavar="OPERATION", help="The registration's operation ID.")
+
+    list_versions = commands.add_parser(
+        "list",
+        help="List registered versions: kind, base model, and source job and checkpoint.",
+    )
+    _add_model_common_args(list_versions)
+    list_versions.add_argument(
+        "--job", dest="job_id", help="Only versions registered from this training job."
+    )
+    list_versions.add_argument(
+        "--kind",
+        type=str.upper,
+        choices=("FULL", "LORA"),
+        help="Only versions of this kind.",
+    )
+
+    drop = commands.add_parser(
+        "drop",
+        help="Drop a registered model, or one version with MODEL/VERSION.",
+        description=(
+            "Drop a registered Cortex Training model, or one of its versions "
+            "(MODEL/VERSION). Other types of models are not dropped. If named "
+            "model deployments still serve it, in any schema, nothing is dropped "
+            "and they are listed. Snowflake also refuses the drop while a named "
+            "deployment uses it; the command then reports that nothing was "
+            "dropped. EVALUATION deployments are not checked; they keep no record "
+            "of the version they serve."
+        ),
+    )
+    _add_model_common_args(drop)
+    drop.add_argument("target", metavar="MODEL[/VERSION]", help="[[database.]schema.]name[/version]")
+    drop.add_argument(
+        "--force",
+        action="store_true",
+        help="Skip the deployment check and send the drop (Snowflake still refuses it while a named deployment uses the model).",
+    )
 
 
 def build_parser(
@@ -850,7 +988,7 @@ def build_parser(
 
     model_deployment = subparsers.add_parser(
         "model-deployment",
-        help="Create and manage OpenAI-compatible evaluation deployments.",
+        help="Create and manage EVALUATION and PRODUCTION model deployments.",
     )
     deployment_commands = model_deployment.add_subparsers(
         dest="model_deployment_command", required=True
@@ -858,10 +996,10 @@ def build_parser(
 
     deployment_create = deployment_commands.add_parser(
         "create",
-        help="Create an evaluation deployment from a base model or checkpoint.",
+        help="Create a deployment from a base model, checkpoint, or registered version.",
         description=(
-            "Create an evaluation deployment. Checkpoint sources must name a "
-            "completed Cortex Training weights-only checkpoint."
+            "Create an EVALUATION or PRODUCTION deployment. Checkpoint sources must "
+            "name a completed Cortex Training weights-only checkpoint."
         ),
         epilog=_MODEL_DEPLOYMENT_SPEC_EXAMPLE,
         formatter_class=argparse.RawDescriptionHelpFormatter,
@@ -891,13 +1029,41 @@ def build_parser(
         action="store_true",
         help="Validate the spec and print it as it would be sent; create nothing.",
     )
+    deployment_create.add_argument(
+        "--register",
+        action="store_true",
+        help=(
+            "For an EVALUATION deployment with a checkpoint source: first register "
+            "the checkpoint as a model version, wait for it, then deploy that "
+            "version. A PRODUCTION deployment with a checkpoint source always does."
+        ),
+    )
+    deployment_create.add_argument(
+        "--model",
+        help=(
+            "Model the checkpoint is registered into, [[database.]schema.]name "
+            "(default JOB_<job>). Only when the checkpoint is registered."
+        ),
+    )
+    deployment_create.add_argument(
+        "--version",
+        dest="model_version",
+        help="Version name for the registered checkpoint (default CP_<checkpoint>).",
+    )
+    deployment_create.add_argument(
+        "--gateway",
+        help=(
+            "For a PRODUCTION deployment: the AI Gateway to call it through. The "
+            "output then shows that gateway's address (from SHOW AI GATEWAYS)."
+        ),
+    )
     _add_model_deployment_timeout_arg(deployment_create)
 
     deployment_list = deployment_commands.add_parser(
         "list",
         help=(
-            "List the ID and status of each model deployment in the database and "
-            "schema. Use describe for details."
+            "List model deployments in the database and schema. PRODUCTION entries "
+            "also show their name and model. Use describe for details."
         ),
     )
     _add_model_deployment_common_args(deployment_list)
@@ -920,14 +1086,20 @@ def build_parser(
         ),
     )
     _add_model_deployment_common_args(deployment_describe)
-    _add_model_deployment_positional_arg(deployment_describe)
+    _add_model_deployment_positional_arg(
+        deployment_describe,
+        help_text="The deployment: an sf-ct-<UUID> ID, or the name of a PRODUCTION deployment.",
+    )
 
     deployment_wait = deployment_commands.add_parser(
         "wait", help="Wait until one model deployment is READY or terminal."
     )
     _add_model_deployment_common_args(deployment_wait)
     _add_model_deployment_timeout_arg(deployment_wait)
-    _add_model_deployment_positional_arg(deployment_wait)
+    _add_model_deployment_positional_arg(
+        deployment_wait,
+        help_text="The deployment: an sf-ct-<UUID> ID, or the name of a PRODUCTION deployment.",
+    )
 
     deployment_download_log = deployment_commands.add_parser(
         "download-log", help="Download logs for one model deployment."
@@ -955,10 +1127,15 @@ def build_parser(
     )
 
     deployment_drop = deployment_commands.add_parser(
-        "drop", help="Drop one model deployment. Safe to retry."
+        "drop", help="Drop one model deployment. Safe to retry by ID."
     )
     _add_model_deployment_common_args(deployment_drop)
-    _add_model_deployment_positional_arg(deployment_drop)
+    _add_model_deployment_positional_arg(
+        deployment_drop,
+        help_text="The deployment: an sf-ct-<UUID> ID, or the name of a PRODUCTION deployment.",
+    )
+
+    _add_model_parsers(subparsers)
 
     login = subparsers.add_parser(
         "login",
@@ -2482,10 +2659,14 @@ def _still_running_message(deployment_id: str) -> str:
 
 
 def _model_deployment_summary(metadata: dict) -> dict:
-    """What ``create`` and ``wait`` print: ID, status, base URL, and failure."""
+    """What ``create`` and ``wait`` print: ID, status, base URL, and failure.
+
+    A PRODUCTION deployment's ``create`` also prints the model to send and a
+    note on finding its AI Gateway.
+    """
     summary = {
         key: metadata[key]
-        for key in (OUT_DEPLOYMENT, OUT_STATUS, OUT_BASE_URL)
+        for key in (OUT_DEPLOYMENT, OUT_STATUS, OUT_BASE_URL, OUT_MODEL, OUT_NOTE)
         if key in metadata
     }
     if OUT_FAILURE in metadata:
@@ -2493,23 +2674,78 @@ def _model_deployment_summary(metadata: dict) -> dict:
     return summary
 
 
+def _with_gateway_endpoint(metadata: dict, created: dict) -> dict:
+    """``metadata`` read back, with the AI Gateway endpoint ``create`` gave a PRODUCTION deployment.
+
+    A read-back has no base URL for PRODUCTION. The gateway address from
+    ``--gateway``, if any, is shown only while the deployment can serve.
+    """
+    if OUT_MODEL not in created:
+        return metadata
+    merged = {**metadata, OUT_MODEL: created[OUT_MODEL], OUT_NOTE: created[OUT_NOTE]}
+    merged.pop(OUT_BASE_URL, None)
+    if OUT_BASE_URL in created and metadata.get(OUT_STATUS) not in DEPLOYMENT_STATUSES_WITHOUT_ENDPOINT:
+        merged[OUT_BASE_URL] = created[OUT_BASE_URL]
+    return merged
+
+
 def _cmd_model_deployment_create(
     args: argparse.Namespace,
     client,
     stdout: TextIO,
     stdin: TextIO,
+    stderr: TextIO,
 ) -> int:
-    """Run ``model-deployment create``, optionally waiting for ``READY``."""
+    """Run ``model-deployment create``, optionally waiting for ``READY``.
+
+    A checkpoint registered first is named on stderr as soon as its operation
+    starts, so stdout keeps only the deployment summary.
+    """
     raw_spec = _read_json_object(args.spec_file, stdin)
     if args.dry_run:
         spec = ModelDeploymentSpec.from_dict(raw_spec)
+        # The same refusals the real run gives, so a dry run accepts only what create does.
+        # The gateway's name is only checked for its class: a dry run sends no request.
+        _check_registration_options(
+            spec,
+            register=args.register,
+            model=args.model or None,
+            version=args.model_version or None,
+        )
+        _check_gateway_option(spec, args.gateway or None)
         _print_json(spec.to_public_spec(), stdout, compact=args.compact)
         return 0
-    output = client.create_model_deployment(raw_spec)
+    registration = {
+        key: value
+        for key, value in (
+            ("register", args.register),
+            ("model", args.model),
+            ("version", args.model_version),
+            ("gateway", args.gateway),
+        )
+        if value
+    }
+    try:
+        output = client.create_model_deployment(
+            raw_spec, _progress=_artifact_progress_writer(stderr), **registration
+        )
+    except KeyboardInterrupt as exc:
+        # Ctrl+C during the registration wait: the registration keeps running,
+        # and no deployment was created yet.
+        running = getattr(exc, "registration", None)
+        if not running:
+            raise
+        _print_json(running, stdout, compact=args.compact)
+        stdout.flush()
+        raise _InterruptedCommand(
+            _registration_running_message(running["operation"])
+            + ". Once it succeeds, run this command again to deploy the registered version"
+        ) from None
     if args.wait:
         deployment_id = output[OUT_DEPLOYMENT]
+        created = output
         try:
-            output = client.wait_for_model_deployment(deployment_id)
+            output = _with_gateway_endpoint(client.wait_for_model_deployment(deployment_id), created)
         except KeyboardInterrupt:
             # Keep the deployment ID visible; the deployment keeps running and
             # is not dropped automatically.
@@ -2519,7 +2755,7 @@ def _cmd_model_deployment_create(
         except Exception as exc:
             # Keep the deployment ID visible so a failed wait can be retried or
             # dropped, with the last status the wait saw rather than PENDING.
-            output = getattr(exc, "deployment", None) or output
+            output = _with_gateway_endpoint(getattr(exc, "deployment", None) or output, created)
             _print_json(_model_deployment_summary(output), stdout, compact=args.compact)
             stdout.flush()
             raise
@@ -2528,15 +2764,15 @@ def _cmd_model_deployment_create(
 
 
 def _cmd_model_deployment_list(args: argparse.Namespace, client, stdout: TextIO) -> int:
-    """Run ``model-deployment list``: each deployment's ID and status only.
-
-    ``describe`` shows the rest. Rows are ordered by creation time first.
-    """
+    """List IDs and statuses, with PRODUCTION names and models, oldest first."""
     deployments = _jobs_latest_last(client.list_model_deployments(status=args.status))
-    rows = [
-        {"deployment": item["deployment"], "status": item["status"]}
-        for item in deployments
-    ]
+    rows = []
+    for item in deployments:
+        row = {OUT_DEPLOYMENT: item[OUT_DEPLOYMENT], OUT_STATUS: item[OUT_STATUS]}
+        if item.get(OUT_DEPLOYMENT_CLASS) == PRODUCTION_DEPLOYMENT_CLASS:
+            row["class"] = item[OUT_DEPLOYMENT_CLASS]
+            row.update({key: item[key] for key in (OUT_NAME, OUT_MODEL) if key in item})
+        rows.append(row)
     _print_json({"deployments": rows}, stdout, compact=args.compact)
     return 0
 
@@ -2599,11 +2835,12 @@ def _cmd_model_deployment(
     client,
     stdout: TextIO,
     stdin: TextIO,
+    stderr: TextIO,
 ) -> int:
     """Dispatch a ``model-deployment`` subcommand to its handler."""
     command = args.model_deployment_command
     if command == "create":
-        return _cmd_model_deployment_create(args, client, stdout, stdin)
+        return _cmd_model_deployment_create(args, client, stdout, stdin, stderr)
     if command == "list":
         return _cmd_model_deployment_list(args, client, stdout)
     if command == "describe":
@@ -2617,6 +2854,109 @@ def _cmd_model_deployment(
     if command == "drop":
         return _cmd_model_deployment_drop(args, client, stdout)
     raise ValueError(f"unknown model-deployment command: {command}")
+
+
+def _registration_running_message(operation: str) -> str:
+    return (
+        f"registration {operation} keeps running; run `cortex-training model wait "
+        f"{operation}` to keep waiting, or `cortex-training model cancel {operation}` to stop it"
+    )
+
+
+def _registration_exit_code(result: Mapping[str, Any]) -> int:
+    """0 for a finished or already-made version, 1 for a failed or cancelled one."""
+    return 1 if result.get("status") in ("FAILED", "CANCELLED") else 0
+
+
+def _cmd_model_register(args: argparse.Namespace, client, stdout: TextIO) -> int:
+    """Run ``model register``, optionally waiting for it to finish."""
+    result = client.register_checkpoint(
+        args.job_id,
+        args.checkpoint_id,
+        model=args.model,
+        version=args.model_version,
+        comment=args.comment,
+    )
+    if args.wait and result.get("operation"):
+        operation = result["operation"]
+        try:
+            result = client.wait_for_registration(operation, timeout=args.registration_timeout)
+        except KeyboardInterrupt:
+            _print_json(result, stdout, compact=args.compact)
+            stdout.flush()
+            raise _InterruptedCommand(_registration_running_message(operation)) from None
+        except Exception as exc:
+            # Keep the operation ID visible so a failed wait can be resumed or cancelled.
+            _print_json(result, stdout, compact=args.compact)
+            stdout.flush()
+            exc.registration_hint = _registration_running_message(operation)
+            raise
+        result = _registered_after_lost_race(client, args, result)
+    _print_json(result, stdout, compact=args.compact)
+    return _registration_exit_code(result)
+
+
+def _registered_after_lost_race(client, args: argparse.Namespace, result: dict) -> dict:
+    """``result``, or ALREADY_REGISTERED when it lost a race to a registration of this checkpoint.
+
+    A registration that another one beat fails with 002002 or 092917, while the
+    version may still be this checkpoint's.
+    """
+    from cortex_training import model_registry as registry
+
+    if (
+        result.get(registry.OUT_STATUS) != registry.OPERATION_FAILED
+        or result.get(registry.OUT_ERROR_CODE) not in registry.LOST_RACE_ERROR_CODES
+    ):
+        return result
+    model = args.model or registry.default_model_name(args.job_id)
+    # The version this registration tried to make: the one asked for, or the server's default.
+    if args.model_version is not None:
+        version = registry.unquote_identifier(args.model_version)
+    else:
+        version = registry.default_version_name(args.checkpoint_id)
+    try:
+        found = client.find_registered_version(
+            model, args.job_id, args.checkpoint_id, version=version
+        )
+    except Exception:  # noqa: BLE001 - the registration's own failure is the answer
+        logger.warning("could not check whether %s has a version from this checkpoint", model)
+        return result
+    if found is None:
+        return result
+    return {
+        registry.OUT_OPERATION: result.get(registry.OUT_OPERATION),
+        registry.OUT_STATUS: registry.OPERATION_ALREADY_REGISTERED,
+        registry.OUT_MESSAGE: f"Version {found} of model {model} is already registered from this checkpoint",
+    }
+
+
+def _cmd_model(args: argparse.Namespace, client, stdout: TextIO) -> int:
+    """Dispatch a ``model`` subcommand to its handler."""
+    from cortex_training.model_registry import split_model_and_version
+
+    command = args.model_command
+    if command == "register":
+        return _cmd_model_register(args, client, stdout)
+    if command == "wait":
+        result = client.wait_for_registration(args.operation, timeout=args.registration_timeout)
+        _print_json(result, stdout, compact=args.compact)
+        return _registration_exit_code(result)
+    if command == "cancel":
+        result = client.cancel_registration(args.operation, timeout=args.registration_timeout)
+        _print_json(result, stdout, compact=args.compact)
+        # Only a cancelled registration did what was asked; a finished one keeps its version.
+        return 0 if result.get("status") == "CANCELLED" else 1
+    if command == "list":
+        rows = client.list_registered_versions(job_id=args.job_id, kind=args.kind)
+        _print_json({"versions": rows}, stdout, compact=args.compact)
+        return 0
+    if command == "drop":
+        model, version = split_model_and_version(args.target)
+        result = client.drop_registered_model(model, version, force=args.force)
+        _print_json(result, stdout, compact=args.compact)
+        return 0 if result.get("dropped") else 1
+    raise ValueError(f"unknown model command: {command}")
 
 
 def _is_unsupported_hardware(exc: BaseException) -> bool:
@@ -2775,7 +3115,9 @@ def _run_command(
     if args.command == "download-metrics":
         return _cmd_download_metrics(args, client, stdout, stderr)
     if args.command == "model-deployment":
-        return _cmd_model_deployment(args, client, stdout, stdin)
+        return _cmd_model_deployment(args, client, stdout, stdin, stderr)
+    if args.command == "model":
+        return _cmd_model(args, client, stdout)
     raise ValueError(f"unknown command: {args.command}")
 
 
@@ -2890,6 +3232,9 @@ def _resumable_download(args: argparse.Namespace | None) -> bool:
 def _print_resume_hint(args: argparse.Namespace | None, exc: BaseException, stderr: TextIO) -> None:
     if _resumable_download(args) and getattr(exc, "download_progress_saved", False):
         print(_FAILED_RESUME_HINT, file=stderr)
+    registration_hint = getattr(exc, "registration_hint", None)
+    if registration_hint:
+        print(registration_hint, file=stderr)
 
 
 def _is_connector_error(exc: BaseException) -> bool:
