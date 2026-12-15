@@ -202,7 +202,11 @@ def test_tc3_list_shows_id_and_status_and_filters(ready_deployment):
     deployment_id = ready_deployment["deployment"]
     listed = run_ok("model-deployment", "list")["deployments"]
     assert {"deployment": deployment_id, "status": "READY"} in listed
-    assert all(set(entry) == {"deployment", "status"} for entry in listed)
+    for entry in listed:
+        if entry.get("class") == "PRODUCTION":
+            assert {"deployment", "status", "class"} <= set(entry) <= {"deployment", "status", "class", "name", "model"}
+        else:
+            assert set(entry) == {"deployment", "status"}
 
     ready = run_ok("model-deployment", "list", "--status", "ready")["deployments"]
     assert {"deployment": deployment_id, "status": "READY"} in ready
