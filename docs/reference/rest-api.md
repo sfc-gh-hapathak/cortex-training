@@ -2242,11 +2242,12 @@ uses fp32 masters). By default they are bf16, the same as the model weights, so
 keeping the saved masters and rebuilding them from the bf16 weights give the same
 values.
 
-Keeping the master weights requires ZeRO stage 1 or 2. ZeRO stage 0
-(`ds_config.zero_optimization.stage: 0`) is not supported yet: the server does
-not restore the masters there, so the first step reverts the weights to the
-values the job started with. For a stage-0 job, also set `load_module_only: true`.
-A fix is planned.
+Keeping the master weights requires ZeRO stage 1 or 2. On a ZeRO stage 0 job
+(`ds_config.zero_optimization.stage: 0`) the server cannot restore the masters,
+so a resume that keeps them (`load_optimizer_states: false` without
+`load_module_only`) is rejected with an error before any checkpoint is read. For
+a stage-0 job, set `load_module_only: true` to rebuild the masters from the
+loaded weights, or leave `load_optimizer_states` at `true` to resume in full.
 
 `load_module_only` is not a typed field. Pass it in `extra_training`, which is
 merged into `training_config`. When `true`, resume loads model weights only and
