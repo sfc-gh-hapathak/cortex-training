@@ -5395,8 +5395,7 @@ class CortexTrainingClient:
         to the MODEL DEPLOYMENT, even when the role can't see the backing job. On accounts
         without deployment listing, only deployments whose jobs are visible are returned.
         `gpu_type` is `None` when the service doesn't report the hardware, and `failure` is
-        present only when the service gives a reason. A deployment whose configuration this
-        client version can't read is left out, with a warning, so the rest are still listed.
+        present only when the service gives a reason.
 
         Args:
             status: Return only deployments in this status, or in any of these statuses, such as
@@ -5413,16 +5412,7 @@ class CortexTrainingClient:
         wanted = _model_deployment_status_filter(status)
         records = self._list_deployment_records()
         if records is not None:
-            deployments = []
-            for record in records:
-                if isinstance(record, dict) and _model_deployment_sub_job(record) is None:
-                    logger.warning(
-                        "skipping deployment %r: this cortex-training version can't read its "
-                        "configuration; upgrade cortex-training to list it",
-                        record.get("model_id"),
-                    )
-                    continue
-                deployments.append(self._deployment_record_metadata(record))
+            deployments = [self._deployment_record_metadata(record) for record in records]
             return [item for item in deployments if wanted is None or item[OUT_STATUS] in wanted]
         deployments = []
         for job in self._list_model_deployment_jobs():
