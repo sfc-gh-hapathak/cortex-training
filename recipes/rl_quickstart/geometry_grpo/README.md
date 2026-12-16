@@ -61,6 +61,10 @@ python -m recipes.rl_quickstart.geometry_grpo.train model=thinkingmachines/Inkli
 - Sampling stops on tinker-cookbook's `tml_v0` stop token (200006) when the installed cookbook maps the model, and
   on the model's eos (also 200006) when it does not.
 - Server preprocessing only: `media_preprocessing=client` is refused.
+- `tests/test_geometry_grpo.py::test_an_inkling_prompt_is_its_template_with_the_diagram_as_one_image_chunk` also runs
+  on the real tokenizer when `INKLING_TOKENIZER_PATH` names a directory with its files (`tokenizer.json`,
+  `chat_template.jinja`), and that variant skips otherwise. The other Inkling tests use a tiny tokenizer on the
+  vendored chat template.
 - Untested: no training run on Inkling 2 Small has been made with this example, so there are no results for it,
   and the example's `EXAMPLE_IMAGE_TAG` was chosen for the Qwen models.
 

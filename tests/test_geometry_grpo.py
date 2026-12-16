@@ -1,4 +1,6 @@
 import json
+import os
+from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
@@ -9,6 +11,7 @@ pytest.importorskip("tinker_cookbook")
 from recipes import inkling_chat  # noqa: E402
 from recipes.rl_quickstart.geometry_grpo import task as geometry  # noqa: E402
 from recipes.rl_quickstart.geometry_grpo import train as geometry_train  # noqa: E402
+from tests.inkling_tokenizer import INKLING_TEMPLATE  # noqa: E402
 from tests.inkling_tokenizer import vendored_inkling_tokenizer  # noqa: E402
 
 
@@ -168,6 +171,11 @@ def test_a_prompt_is_the_text_around_the_diagram_and_trains_on_its_bytes():
 
 # Inkling 2 Small's chat template, vendored from thinkingmachines/Inkling-2-Small-MXFP8 (the checkpoint's tokenizer
 # files), defines the prompt layout. The layout tests put it on the tiny tokenizer in tests/inkling_tokenizer.py.
+# INKLING_TOKENIZER_PATH, set to a local copy of the checkpoint's tokenizer files, also runs the prompt-layout test
+# on the real tokenizer; that variant skips when it is not set.
+INKLING_TOKENIZER_ENV = "INKLING_TOKENIZER_PATH"
+
+
 def _png(width, height):
     import io
 
@@ -178,9 +186,21 @@ def _png(width, height):
     return out.getvalue()
 
 
-@pytest.fixture
-def inkling_tokenizer():
-    return vendored_inkling_tokenizer()
+def _real_inkling_tokenizer():
+    path = os.environ.get(INKLING_TOKENIZER_ENV)
+    if not path:
+        pytest.skip(f"{INKLING_TOKENIZER_ENV} is not set to the Inkling 2 Small tokenizer's directory")
+    from transformers import AutoTokenizer
+
+    tokenizer = AutoTokenizer.from_pretrained(path)
+    # The vendored template is the checkpoint's, byte for byte.
+    assert (Path(path) / "chat_template.jinja").read_bytes() == INKLING_TEMPLATE.read_bytes()
+    return tokenizer
+
+
+@pytest.fixture(params=["vendored", "real"])
+def inkling_tokenizer(request):
+    return vendored_inkling_tokenizer() if request.param == "vendored" else _real_inkling_tokenizer()
 
 
 def _inkling_task(tokenizer):
