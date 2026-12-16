@@ -342,7 +342,7 @@ class TestRefusals:
             task.encode(0, max_seq_len=n - 1)
 
     def test_rows_carry_no_filler_at_any_sp_size(self, tokenizer):
-        # The job searches window widths and row orders per packed call, so a row is the template, nothing added.
+        # The job lets Inkling 2 images cross sequence-parallel windows, so a row is the template, nothing added.
         plain = _task(tokenizer).encode(0, max_seq_len=65536)
         for sp in (2, 8):
             assert _task(tokenizer, sp_size=sp).encode(0, max_seq_len=65536).input_ids == plain.input_ids
@@ -353,36 +353,14 @@ class TestRefusals:
         assert (task.sp_size, task.dp_size, task.max_tokens_per_mb) == (8, 4, captain.DEFAULT_MAX_TOKENS_PER_MB)
         task.preflight(n_train=12, max_seq_len=65536, train_batch_size=4)
 
-    def test_a_step_captain_inklings_rule_refuses_is_refused_naming_its_rows(self, tokenizer):
-        # A micro-batch budget so small that no window width keeps a frame's pads whole: every call is refused.
+    def test_a_step_whose_frames_cross_a_window_is_not_refused(self, tokenizer):
+        # A micro-batch budget so small that every window cuts a frame's pads: the job lets Inkling 2 images cross
+        # windows, so preflight refuses no step for it.
         task = _task(tokenizer, train_clips=2, sp_size=8, dp_size=1, max_tokens_per_mb=64)
-        sequences = [task.encode(i, max_seq_len=65536) for i in range(4)]
-        lengths = [len(s.input_ids) for s in sequences]
-        spans = [tuple(captain.image_runs(s.input_ids)) for s in sequences]
-        assert task.step_layout().refused_step_calls(lengths, spans)
-        with pytest.raises(
-            RowRefused, match=r"^\d+ calls of 2 distinct steps would be refused:\nstep 0 \(train-000000#q"
-        ):
-            task.preflight(n_train=8, max_seq_len=65536, train_batch_size=4)
-
-    def test_the_step_rule_is_captain_inklings(self, tokenizer, monkeypatch):
-        calls = []
-
-        def refused_step_calls(self, lengths, spans):
-            calls.append((list(zip(lengths, spans)), self.sp_size, self.dp_size, self.max_tokens_per_mb))
-            return [[1]] if len(calls) == 2 else []
-
-        monkeypatch.setattr(captain.CaptainInklingTask, "refused_step_calls", refused_step_calls)
-        task = _task(tokenizer, train_clips=2, sp_size=2, dp_size=3, max_tokens_per_mb=4096)
-        ids = [task.encode(i, max_seq_len=65536).input_ids for i in range(8)]
-        expected = [(len(row), tuple(captain.image_runs(row))) for row in ids]
-        with pytest.raises(
-            RowRefused, match=r"^1 calls of \d+ distinct steps would be refused:\nstep 1 \(train-000001#q0\): "
-        ):
-            task.preflight(n_train=12, max_seq_len=65536, train_batch_size=3)
-        # captain_inkling's steps (whole, in file order, repeating): the step's rows in order, the job's sizes.
-        assert [c[0] for c in calls][:2] == [expected[0:3], expected[3:6]]
-        assert {c[1:] for c in calls} == {(2, 3, 4096)}
+        ids = task.encode(0, max_seq_len=65536).input_ids
+        width = -(-len(ids) // 8)
+        assert any(start // width != (end - 1) // width for start, end in captain.image_runs(ids))
+        task.preflight(n_train=8, max_seq_len=65536, train_batch_size=4)
 
     def test_more_frames_than_sampling_takes_is_refused(self, tokenizer):
         task = _task(tokenizer, num_frames=4)
