@@ -51,3 +51,10 @@ def test_a_named_renderer_that_fails_is_not_replaced(monkeypatch):
     with pytest.raises(ValueError, match="no recommended renderer"):
         runner.tokenizer_and_stops("m", "tml_v0", builds_own_prompts=True)
 
+
+def test_the_pad_id_is_the_tokenizers_pad_then_eos_then_the_stop_token():
+    assert runner.pad_token_id_for(SimpleNamespace(pad_token_id=5, eos_token_id=6), [7]) == 5
+    assert runner.pad_token_id_for(SimpleNamespace(pad_token_id=None, eos_token_id=6), [7]) == 6
+    # tinker-cookbook's tml_v0 tokenizer adapter: no pad_token_id, eos_token_id possibly None.
+    assert runner.pad_token_id_for(SimpleNamespace(eos_token_id=200006), [200006]) == 200006
+    assert runner.pad_token_id_for(SimpleNamespace(eos_token_id=None), ["</s>", 200006]) == 200006

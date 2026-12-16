@@ -78,6 +78,22 @@ def tokenizer_and_stops(model_name: str, renderer_name: str | None, *, builds_ow
     return tokenizer, renderer, resolved, renderer.get_stop_sequences()
 
 
+def pad_token_id_for(tokenizer, stop_sequences) -> int:
+    """The tokenizer's pad id, else its eos id, else the first stop token id.
+
+    tinker-cookbook's tokenizer for a ``tml_renderers`` model (Inkling 2 Small's ``tml_v0``) has no
+    ``pad_token_id`` and may have no ``eos_token_id``.
+    """
+    pad_token_id = getattr(tokenizer, "pad_token_id", None) or getattr(tokenizer, "eos_token_id", None)
+    if pad_token_id is None:
+        pad_token_id = next(
+            (int(stop) for stop in stop_sequences if isinstance(stop, int) and not isinstance(stop, bool)), None
+        )
+    if pad_token_id is None:
+        raise ValueError("the tokenizer has no pad or eos token and the renderer no stop token id to pad with")
+    return pad_token_id
+
+
 class Config(Protocol):
     # Legacy JSON connection file. Omit it to use `connection` or the default profile.
     config: str | None = None
@@ -302,7 +318,7 @@ def train(config: Config, task: Task) -> None:
     tokenizer, renderer, renderer_name, stop_sequences = tokenizer_and_stops(
         model_name, config.renderer_name, builds_own_prompts=getattr(task, "builds_own_prompts", False)
     )
-    pad_token_id = tokenizer.pad_token_id or tokenizer.eos_token_id
+    pad_token_id = pad_token_id_for(tokenizer, stop_sequences)
     logger.info("Using renderer: %s", renderer_name)
 
     logger.info("Loading %s dataset...", task.name)
