@@ -25,8 +25,8 @@ class VideoFrames(NamedTuple):
     """A video clip as timestamped frames.
 
     Attributes:
-        input_ids: The clip's tokens: per frame, its timestamp text ``<{t:.1f} seconds>`` then one image placeholder
-            per 40x40 tile of the frame.
+        input_ids: The clip's tokens: per frame, its timestamp text ``<{t:.1f} seconds>``, the image marker
+            ``<|content_image|>`` (200005), then one image pad (200054) per 40x40 tile of the frame.
         images: Each frame encoded as PNG, in order, one per frame; usable as a training batch's image bytes.
     """
 

@@ -42,7 +42,6 @@ def tiles(png: bytes) -> int:
     return tile_count(width, height)
 
 
-
 def tile_count(width: int, height: int) -> int:
     """A ``width`` x ``height`` image's 40x40 tile count, ``ceil(H/40) * ceil(W/40)``."""
     return math.ceil(height / TILE) * math.ceil(width / TILE)
