@@ -53,8 +53,8 @@ each, up to 1,024 response tokens.
 python -m recipes.rl_quickstart.geometry_grpo.train model=thinkingmachines/Inkling-2-Small-MXFP8
 ```
 
-- The catalog has Inkling 2 Small with LoRA on H200 only (standard and long context), so keep `lora=True` and
-  `hardware=h200`.
+- The catalog has Inkling 2 Small on H200 only (standard and long context), so keep `hardware=h200`. LoRA is the
+  default; `lora=false` runs full-weight (below).
 - The prompt is Inkling's chat template at thinking effort level 0 (`reasoning_effort="none"`): a system effort
   line, the diagram in its own user message as a PNG image chunk of one `<|unused_200054|>` per 40x40 tile, then
   the question.
@@ -67,6 +67,24 @@ python -m recipes.rl_quickstart.geometry_grpo.train model=thinkingmachines/Inkli
   vendored chat template.
 - Untested: no training run on Inkling 2 Small has been made with this example, so there are no results for it,
   and the example's `EXAMPLE_IMAGE_TAG` was chosen for the Qwen models.
+
+### Full-weight (untested on GPUs)
+
+```bash
+python -m recipes.rl_quickstart.geometry_grpo.train model=thinkingmachines/Inkling-2-Small-MXFP8 lora=false
+# 262,144-token context: add context=long
+```
+
+- The job takes the catalog's `h200-training-full.json` (32 H200s, EP32; SP8 and batch 4 for `standard`, SP16 and
+  batch 2 for `long`) and `h200-inference-full.json` (8 H200s, TP8). Neither has had a live run (`null` in
+  `model.json`), and no full-weight run of this example has been made.
+- The learning rate is 3e-6, from `rl_quickstart/overrides-full.json`, as for every full-weight GRPO job built
+  from the catalog (the file's 2e-5 is an SFT rate); `lr=` on the command line still wins.
+- Weights sync to the sampler as `hf`: Inkling's training adapter has no direct vLLM export.
+  `weight_sync_format=vllm` with `lora=false` is refused before any job is created.
+- The optimizer is offloaded to CPU: each 8-GPU training node needs about 1.2 TB of host RAM for it (and about
+  60 GB more on `long` for offloaded activations). See the Inkling 2 Small note in
+  [model compatibility](../../../docs/reference/model-compatibility.md#model-notes) for the per-GPU arithmetic.
 
 ## Data and reward
 
