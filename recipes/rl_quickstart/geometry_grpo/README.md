@@ -55,7 +55,8 @@ python -m recipes.rl_quickstart.geometry_grpo.train model=thinkingmachines/Inkli
 ```
 
 - `debug_image_tag=` is required: the example's `EXAMPLE_IMAGE_TAG` was chosen for the Qwen models, and its server
-  refuses Inkling 2 image chunks, so an Inkling 2 run on it is refused before any job is created.
+  refuses Inkling 2 image chunks, so an Inkling 2 run on it, or with no tag (`debug_image_tag=None`), is refused
+  before any job is created.
 
 - The catalog has Inkling 2 Small on H200 only (standard and long context), so keep `hardware=h200`. LoRA is the
   default; `lora=false` runs full-weight (below).
