@@ -50,8 +50,12 @@ each, up to 1,024 response tokens.
 ## Inkling 2 Small (experimental)
 
 ```bash
-python -m recipes.rl_quickstart.geometry_grpo.train model=thinkingmachines/Inkling-2-Small-MXFP8
+python -m recipes.rl_quickstart.geometry_grpo.train model=thinkingmachines/Inkling-2-Small-MXFP8 \
+    debug_image_tag=<image with Inkling 2 image support>
 ```
+
+- `debug_image_tag=` is required: the example's `EXAMPLE_IMAGE_TAG` was chosen for the Qwen models, and its server
+  refuses Inkling 2 image chunks, so an Inkling 2 run on it is refused before any job is created.
 
 - The catalog has Inkling 2 Small on H200 only (standard and long context), so keep `hardware=h200`. LoRA is the
   default; `lora=false` runs full-weight (below).
@@ -66,12 +70,13 @@ python -m recipes.rl_quickstart.geometry_grpo.train model=thinkingmachines/Inkli
   `chat_template.jinja`), and that variant skips otherwise. The other Inkling tests use a tiny tokenizer on the
   vendored chat template.
 - Untested: no training run on Inkling 2 Small has been made with this example, so there are no results for it,
-  and the example's `EXAMPLE_IMAGE_TAG` was chosen for the Qwen models.
+  and no image tag for it is given here.
 
 ### Full-weight (untested on GPUs)
 
 ```bash
-python -m recipes.rl_quickstart.geometry_grpo.train model=thinkingmachines/Inkling-2-Small-MXFP8 lora=false
+python -m recipes.rl_quickstart.geometry_grpo.train model=thinkingmachines/Inkling-2-Small-MXFP8 lora=false \
+    debug_image_tag=<image with Inkling 2 image support>
 # 262,144-token context: add context=long
 ```
 
