@@ -166,9 +166,6 @@ def test_a_prompt_is_the_text_around_the_diagram_and_trains_on_its_bytes():
     assert (prompt.kind, prompt.token_id, prompt.media) == ("image", 7, None)
 
 
-INKLING_2_SMALL = "thinkingmachines/Inkling-2-Small-MXFP8"
-
-
 # Inkling 2 Small's chat template, vendored from thinkingmachines/Inkling-2-Small-MXFP8 (the checkpoint's tokenizer
 # files), defines the prompt layout. The layout tests put it on the tiny tokenizer in tests/inkling_tokenizer.py.
 def _png(width, height):
@@ -187,7 +184,7 @@ def inkling_tokenizer():
 
 
 def _inkling_task(tokenizer):
-    task = geometry.GeometryTask(model=INKLING_2_SMALL)
+    task = geometry.GeometryTask(model=geometry_train.INKLING_2_SMALL)
     task.__dict__["tokenizer"] = tokenizer
     return task
 
@@ -248,5 +245,27 @@ def test_an_inkling_diagram_in_jpeg_goes_as_png():
 
 def test_inkling_refuses_client_preprocessing():
     with pytest.raises(ValueError, match="media_preprocessing=server only"):
-        geometry.GeometryTask(model=INKLING_2_SMALL, media_preprocessing="client")
+        geometry.GeometryTask(model=geometry_train.INKLING_2_SMALL, media_preprocessing="client")
 
+
+def test_inkling_takes_no_qwen_renderer_default(monkeypatch):
+    seen = []
+    monkeypatch.setattr(geometry_train, "GeometryTask", lambda **kwargs: SimpleNamespace(**kwargs))
+    monkeypatch.setattr(geometry_train, "train", lambda config, task: seen.append((config, task)))
+
+    geometry_train.main(geometry_train.Config(model=geometry_train.INKLING_2_SMALL))
+
+    [(config, task)] = seen
+    assert (config.renderer_name, task.model) == (None, geometry_train.INKLING_2_SMALL)
+    assert task.media_preprocessing == "server"
+
+
+def test_an_inkling_catalog_job_is_lora_on_h200(catalog_job):
+    body = catalog_job(model=geometry_train.INKLING_2_SMALL, lora=True)
+
+    assert {sub["model_name"] for sub in body["sub_job_configs"]} == {geometry_train.INKLING_2_SMALL}
+    assert body["hardware"] == "H200"
+    assert "peft_config" in _training(body)
+    # The catalog has no full-weight training file for Inkling 2 Small.
+    with pytest.raises(FileNotFoundError, match="no standard/h200-training-full.json"):
+        catalog_job(model=geometry_train.INKLING_2_SMALL, lora=False)

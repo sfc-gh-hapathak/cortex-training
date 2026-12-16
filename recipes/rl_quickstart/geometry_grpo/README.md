@@ -47,6 +47,23 @@ Options are those of [Math GRPO](../README.md#options), plus:
 A diagram is a few hundred image tokens, so a step can take many groups: the defaults are 8 problems with 8 samples
 each, up to 1,024 response tokens.
 
+## Inkling 2 Small (experimental)
+
+```bash
+python -m recipes.rl_quickstart.geometry_grpo.train model=thinkingmachines/Inkling-2-Small-MXFP8
+```
+
+- The catalog has Inkling 2 Small with LoRA on H200 only (standard and long context), so keep `lora=True` and
+  `hardware=h200`.
+- The prompt is Inkling's chat template at thinking effort level 0 (`reasoning_effort="none"`): a system effort
+  line, the diagram in its own user message as a PNG image chunk of one `<|unused_200054|>` per 40x40 tile, then
+  the question.
+- Sampling stops on tinker-cookbook's `tml_v0` stop token (200006) when the installed cookbook maps the model, and
+  on the model's eos (also 200006) when it does not.
+- Server preprocessing only: `media_preprocessing=client` is refused.
+- Untested: no training run on Inkling 2 Small has been made with this example, so there are no results for it,
+  and the example's `EXAMPLE_IMAGE_TAG` was chosen for the Qwen models.
+
 ## Data and reward
 
 - Problems come from the dataset's train and test parquet files on the Hugging Face hub: 2,101 and 601 problems.

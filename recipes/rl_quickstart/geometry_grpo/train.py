@@ -7,6 +7,9 @@ from recipes.rl_quickstart.runner import train
 QWEN3_8_27B = "Qwen/Qwen3.8-27B"
 QWEN3_6_35B_A3B = "Qwen/Qwen3.6-35B-A3B"
 EXAMPLE_MODELS = (QWEN3_6_35B_A3B, QWEN3_8_27B)
+# Experimental, LoRA on H200 only (its catalog entry): takes tinker-cookbook's renderer for it (tml_v0) when the
+# installed cookbook has one, else its own tokenizer and eos; no Qwen renderer default.
+INKLING_2_SMALL = "thinkingmachines/Inkling-2-Small-MXFP8"
 # Qwen3.5's chat format without thinking, for the example's models: tinker-cookbook's default renderers for them
 # think, which 1,024 response tokens can't hold.
 EXAMPLE_RENDERER = "qwen3_5_disable_thinking"
@@ -32,7 +35,8 @@ class Config:
     lora: bool = True
     job_config: str | None = None
     # None uses EXAMPLE_RENDERER for a model in EXAMPLE_MODELS, and tinker-cookbook's top recommended renderer for
-    # another.
+    # another (for a model it has none for, such as Inkling 2 Small on an older cookbook, the model's tokenizer and
+    # eos).
     renderer_name: str | None = None
     # None keeps the job's value.
     lr: float | None = None
@@ -44,7 +48,7 @@ class Config:
     n_test: int | None = 128
     # Where the training batch's diagrams are preprocessed: "server" sends each PNG for the training job to
     # process with the sampling job's media settings, as the sampler did; "client" sends the pixels this client
-    # makes with the model's Hugging Face processor (Qwen-VL layout only).
+    # makes with the model's Hugging Face processor (Qwen-VL layout only; Inkling 2 Small refuses it).
     media_preprocessing: str = "server"
     # A diagram is a few hundred image tokens, so a step can take many groups.
     problems_per_batch: int = 8
