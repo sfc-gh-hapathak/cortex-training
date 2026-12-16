@@ -1,7 +1,7 @@
 """Geometry3K entrypoint for the shared GRPO runner (experimental; needs a server with media turned on)."""
 
 import chz
-from recipes.rl_quickstart.geometry_grpo.task import GeometryTask
+from recipes.rl_quickstart.geometry_grpo.task import GeometryTask, is_inkling
 from recipes.rl_quickstart.runner import train
 
 QWEN3_8_27B = "Qwen/Qwen3.8-27B"
@@ -65,7 +65,8 @@ class Config:
     entropy_coeff: float = 0.0
     remove_constant_reward_groups: bool = True
 
-    # Passing a tag also turns on the create-job debug options for the run.
+    # Passing a tag also turns on the create-job debug options for the run. EXAMPLE_IMAGE_TAG is for the Qwen
+    # models only: an Inkling 2 model must name its own image (debug_image_tag=), or main refuses the run.
     debug_image_tag: str | None = EXAMPLE_IMAGE_TAG
     eval_every: int = 5
     eval_temperature: float | None = 0.0
@@ -94,7 +95,18 @@ def full_weight_sync_format(config: Config) -> Config:
     return chz.replace(config, weight_sync_format=INKLING_FULL_WEIGHT_SYNC_FORMAT)
 
 
+def inkling_image_tag(config: Config) -> None:
+    """Refuse an Inkling 2 run on ``EXAMPLE_IMAGE_TAG``, whose server refuses Inkling 2 image chunks."""
+    if is_inkling(config.model) and config.debug_image_tag == EXAMPLE_IMAGE_TAG:
+        raise ValueError(
+            f"{config.model} needs a serving image with Inkling 2 image support: the example's default "
+            f"{EXAMPLE_IMAGE_TAG} (EXAMPLE_IMAGE_TAG) is for the Qwen models and refuses Inkling 2 image chunks. "
+            "Pass debug_image_tag=<image tag> to name one."
+        )
+
+
 def main(config: Config) -> None:
+    inkling_image_tag(config)
     config = full_weight_sync_format(config)
     if config.model in EXAMPLE_MODELS:
         config = chz.replace(config, renderer_name=config.renderer_name or EXAMPLE_RENDERER)

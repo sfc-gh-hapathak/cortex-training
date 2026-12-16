@@ -137,6 +137,44 @@ def test_a_default_run_takes_the_examples_release_image(catalog_job):
     assert geometry_train.EXAMPLE_IMAGE_TAG.startswith("release_")
 
 
+# A stand-in for an image with Inkling 2 image support: the example names none.
+INKLING_IMAGE_TAG = "release_inkling"
+
+
+@pytest.mark.parametrize("lora", [True, False])
+def test_an_inkling_run_without_an_image_tag_is_refused_before_any_job(monkeypatch, lora):
+    monkeypatch.setattr(geometry_train, "GeometryTask", lambda **kwargs: pytest.fail("built the task"))
+    monkeypatch.setattr(geometry_train, "train", lambda config, task: pytest.fail("created a job"))
+
+    with pytest.raises(ValueError, match="debug_image_tag="):
+        geometry_train.main(geometry_train.Config(model=geometry_train.INKLING_2_SMALL, lora=lora))
+
+
+def test_an_inkling_run_with_an_image_tag_goes_ahead(monkeypatch):
+    seen = []
+    monkeypatch.setattr(geometry_train, "GeometryTask", lambda **kwargs: SimpleNamespace(**kwargs))
+    monkeypatch.setattr(geometry_train, "train", lambda config, task: seen.append(config))
+
+    geometry_train.main(
+        geometry_train.Config(model=geometry_train.INKLING_2_SMALL, debug_image_tag=INKLING_IMAGE_TAG)
+    )
+
+    [config] = seen
+    assert config.debug_image_tag == INKLING_IMAGE_TAG
+
+
+@pytest.mark.parametrize("model", geometry_train.EXAMPLE_MODELS)
+def test_a_qwen_run_keeps_the_examples_image_tag(monkeypatch, model):
+    seen = []
+    monkeypatch.setattr(geometry_train, "GeometryTask", lambda **kwargs: SimpleNamespace(**kwargs))
+    monkeypatch.setattr(geometry_train, "train", lambda config, task: seen.append(config))
+
+    geometry_train.main(geometry_train.Config(model=model))
+
+    [config] = seen
+    assert config.debug_image_tag == geometry_train.EXAMPLE_IMAGE_TAG
+
+
 class _Tokenizer:
     def encode(self, text, add_special_tokens=False):
         return [ord(character) for character in text]
@@ -273,7 +311,9 @@ def test_inkling_takes_no_qwen_renderer_default(monkeypatch):
     monkeypatch.setattr(geometry_train, "GeometryTask", lambda **kwargs: SimpleNamespace(**kwargs))
     monkeypatch.setattr(geometry_train, "train", lambda config, task: seen.append((config, task)))
 
-    geometry_train.main(geometry_train.Config(model=geometry_train.INKLING_2_SMALL))
+    geometry_train.main(
+        geometry_train.Config(model=geometry_train.INKLING_2_SMALL, debug_image_tag=INKLING_IMAGE_TAG)
+    )
 
     [(config, task)] = seen
     assert (config.renderer_name, task.model) == (None, geometry_train.INKLING_2_SMALL)
@@ -332,6 +372,8 @@ def _main_config(monkeypatch, **settings):
     seen = []
     monkeypatch.setattr(geometry_train, "GeometryTask", lambda **kwargs: SimpleNamespace(**kwargs))
     monkeypatch.setattr(geometry_train, "train", lambda config, task: seen.append(config))
+    if settings["model"] == geometry_train.INKLING_2_SMALL:
+        settings.setdefault("debug_image_tag", INKLING_IMAGE_TAG)
     geometry_train.main(geometry_train.Config(**settings))
     [config] = seen
     return config
@@ -351,7 +393,12 @@ def test_an_inkling_full_weight_run_refuses_a_vllm_sync_before_any_job(monkeypat
 
     with pytest.raises(ValueError, match="weight_sync_format=vllm is refused"):
         geometry_train.main(
-            geometry_train.Config(model=geometry_train.INKLING_2_SMALL, lora=False, weight_sync_format="vllm")
+            geometry_train.Config(
+                model=geometry_train.INKLING_2_SMALL,
+                lora=False,
+                weight_sync_format="vllm",
+                debug_image_tag=INKLING_IMAGE_TAG,
+            )
         )
 
 
