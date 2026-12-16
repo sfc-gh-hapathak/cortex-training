@@ -1,0 +1,121 @@
+"""CaPtain robot-agent SFT on Inkling 2 Small (LoRA, H200) through the shared SFT runner."""
+
+import logging
+from typing import Any
+
+import chz
+from recipes.sft_quickstart.captain_inkling.task import CaptainInklingTask
+from recipes.sft_quickstart.captain_inkling.task import DEFAULT_MAX_TOKENS_PER_MB
+from recipes.sft_quickstart.runner import job_body
+from recipes.sft_quickstart.runner import train
+
+INKLING_2_SMALL = "thinkingmachines/Inkling-2-Small-MXFP8"
+CONTEXTS = ("standard", "long")
+# A serving image with media in training batches, which the deployed image does not have yet (the Geometry3K
+# example's image). Back to None once the deployed image has it.
+EXAMPLE_IMAGE_TAG = "release_20261211_103616_632bd207193"
+
+
+@chz.chz
+class Config:
+    # Legacy JSON connection file. Omit it to use `connection` or the default profile.
+    config: str | None = None
+    # Snowflake connection profile name (connections.toml). Use config or connection, not both.
+    connection: str | None = None
+    job_id: str | None = None
+
+    # The job comes from model-catalog/models/ (Inkling 2 Small trains with LoRA on H200, in the
+    # standard 65,536-token or the long 262,144-token context); job_config= replaces it with a file.
+    model: str = INKLING_2_SMALL
+    context: str = "standard"
+    hardware: str = "h200"
+    lora: bool = True
+    job_config: str | None = None
+    # None takes the catalog's LoRA layout for the context: its lr, train_batch_size and max_seq_len.
+    lr: float | None = None
+    train_batch_size: int | None = None
+    max_seq_len: int | None = None
+    max_steps: int = 1000
+    lr_schedule: str = "cosine"
+    warmup_ratio: float = 0.013
+    # Every step's loss is sum(weight * NLL) / loss_tokens_per_step, CaPtain's constant normalizer:
+    # compute it for Inkling's tokens and this run's rows a step. None uses each step's own
+    # token-weighted mean.
+    loss_tokens_per_step: float | None = None
+    eval_every: int = 0
+    pad_to_max_length: bool = False
+
+    # The data's JSONL file and the directory its image paths are relative to.
+    data: str | None = None
+    image_root: str | None = None
+    # A CaPtain checkout: only its text-hint mask (mask_text_hints > 0) needs it.
+    captain_repo: str | None = None
+    # Inkling 2's tokenizer and chat template (model id or directory); None uses `model`.
+    tokenizer: str | None = None
+    # The chat template's thinking effort, the same for every row.
+    reasoning_effort: str = "none"
+    qa_loss_weight: float = 0.5
+    mask_text_hints: float = 0.0
+    mask_seed: int = 0
+    # Encode every row the run uses, and lay out every step as the job packs it, before creating the job, so
+    # a row or step the job would refuse (an image in an assistant message, a row over max_seq_len, a step's
+    # packed call that no window width and row order keeps every image whole in, fewer rows a step than
+    # data-parallel shards) fails up front, by name, rather than at its step.
+    preflight: bool = False
+
+    # Passing a tag also turns on the create-job debug options for the run.
+    debug_image_tag: str | None = EXAMPLE_IMAGE_TAG
+    enable_thinking: bool = False
+    renderer_name: str | None = None
+
+    log_path: str = "/tmp/cortex-training-recipes/captain-inkling-sft"
+    wandb_project: str | None = None
+    wandb_name: str | None = None
+    sf_tracking: bool = False
+
+
+def training_config(config: Config) -> dict[str, Any]:
+    """The job body's training sub-job ``training_config``."""
+    return next(
+        sub["training_config"] for sub in job_body(config)["sub_job_configs"] if sub.get("job_type") == "training"
+    )
+
+
+def make_task(config: Config) -> CaptainInklingTask:
+    if config.context not in CONTEXTS:
+        raise ValueError(f"context must be one of {CONTEXTS}, got {config.context!r}")
+    training = training_config(config)
+    sp_size = int(training.get("sp_size") or 1)
+    return CaptainInklingTask(
+        data=config.data,
+        image_root=config.image_root,
+        tokenizer_path=config.tokenizer or config.model,
+        qa_loss_weight=config.qa_loss_weight,
+        reasoning_effort=config.reasoning_effort,
+        loss_tokens_per_step=config.loss_tokens_per_step,
+        sp_size=sp_size,
+        dp_size=max(1, int(training.get("n_gpus") or sp_size) // sp_size),
+        max_tokens_per_mb=int((training.get("mb_spec") or {}).get("max_tokens_per_mb") or DEFAULT_MAX_TOKENS_PER_MB),
+        captain_repo=config.captain_repo,
+        mask_text_hints=config.mask_text_hints,
+        mask_seed=config.mask_seed,
+    )
+
+
+def main(config: Config) -> dict[str, Any]:
+    if not config.data:
+        raise SystemExit("data= is required; see recipes/sft_quickstart/captain_inkling/README.md")
+    task = make_task(config)
+    if config.preflight:
+        logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(message)s")
+        training = training_config(config)
+        task.preflight(
+            n_train=config.max_steps * int(training["train_batch_size"]),
+            max_seq_len=int(training["max_seq_len"]),
+            train_batch_size=int(training["train_batch_size"]),
+        )
+    return train(config, task)
+
+
+if __name__ == "__main__":
+    chz.nested_entrypoint(main)

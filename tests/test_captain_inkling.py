@@ -1,7 +1,7 @@
 # Copyright 2025 Snowflake Inc.
 # SPDX-License-Identifier: Apache-2.0
 
-"""CaPtain's SFT rows on Inkling 2 Small: ids, image pads and media, the loss mask, and refused rows.
+"""CaPtain's SFT rows on Inkling 2 Small: ids, image pads and media, the loss mask, the job, and refused rows.
 
 Rows render with Inkling 2 Small's vendored chat template (tests/fixtures/chat_templates/inkling-2-small.jinja, the
 one the other Inkling tests use) and a reduced copy of its tokenizer in tests/fixtures/inkling-2-small-tokenizer (from
@@ -21,17 +21,19 @@ from pathlib import Path
 
 import pytest
 
-for _module in ("datasets", "jinja2", "PIL", "transformers"):
+for _module in ("chz", "datasets", "jinja2", "PIL", "transformers"):
     pytest.importorskip(_module)
 import torch  # noqa: E402
 
 from recipes import inkling_chat  # noqa: E402
 from recipes.sft_quickstart.captain_inkling import sp_layout  # noqa: E402
 from recipes.sft_quickstart.captain_inkling import task as inkling_task  # noqa: E402
+from recipes.sft_quickstart.captain_inkling import train as inkling_train  # noqa: E402
 from recipes.sft_quickstart.captain_inkling.task import CaptainInklingTask  # noqa: E402
 from recipes.sft_quickstart.captain_inkling.task import RowRefused  # noqa: E402
 from recipes.sft_quickstart.runner import CausalCrossEntropy  # noqa: E402
 from recipes.sft_quickstart.runner import collate_sequences  # noqa: E402
+from recipes.sft_quickstart.runner import job_body  # noqa: E402
 from tests.inkling_tokenizer import INKLING_TEMPLATE  # noqa: E402
 
 FIXTURES = Path(__file__).resolve().parent / "fixtures"
@@ -549,3 +551,69 @@ class TestRefusals:
         _task(tmp_path, tokenizer, [_qa_row()]).preflight(n_train=4, max_seq_len=65536)
         assert "preflight: all 1 rows" in caplog.text
 
+
+class TestJob:
+    @pytest.mark.parametrize(("context", "max_seq_len"), [("standard", 65536), ("long", 262144)])
+    def test_the_job_is_the_catalogs_lora_layout(self, context, max_seq_len):
+        config = inkling_train.Config(context=context, data="rows.jsonl")
+        body = job_body(config)
+        (training_sub,) = [sub for sub in body["sub_job_configs"] if sub["job_type"] == "training"]
+        training = training_sub["training_config"]
+        assert training_sub["model_name"] == "thinkingmachines/Inkling-2-Small-MXFP8"
+        assert body["hardware"] == "H200"
+        assert training["max_seq_len"] == max_seq_len
+        assert training["train_batch_size"] == 4
+        assert training["optimizer"]["lr"] == 1e-4
+        assert training["peft_config"]["peft_type"] == "Lora"
+        assert training["sp_size"] == 8
+        assert "fp32_parity" not in json.dumps(body)
+        task = inkling_train.make_task(config)
+        assert (task.sp_size, task.dp_size) == (8, 4)
+        # The catalog's layout has no mb_spec: the job's default micro-batch budget.
+        assert "mb_spec" not in training
+        assert task.max_tokens_per_mb == inkling_task.DEFAULT_MAX_TOKENS_PER_MB == 10240
+        assert task.tokenizer_path == "thinkingmachines/Inkling-2-Small-MXFP8"
+
+    def test_the_task_takes_the_jobs_max_tokens_per_mb(self, monkeypatch):
+        config = inkling_train.Config(data="rows.jsonl")
+        training = {"sp_size": 4, "n_gpus": 8, "mb_spec": {"max_tokens_per_mb": 16384}}
+        monkeypatch.setattr(inkling_train, "training_config", lambda config: training)
+        task = inkling_train.make_task(config)
+        assert (task.sp_size, task.dp_size, task.max_tokens_per_mb) == (4, 2, 16384)
+
+    def test_the_examples_overrides_file_is_comment_only(self):
+        # Every example ships an overrides.json with a "_comment"; this one keeps the catalog's layout as it is.
+        overrides = json.loads((Path(inkling_train.__file__).parent / "overrides.json").read_text())
+        assert set(overrides) == {"_comment"} and overrides["_comment"]
+
+    def test_an_unknown_context_is_refused(self):
+        with pytest.raises(ValueError, match="context must be one of"):
+            inkling_train.make_task(inkling_train.Config(context="short", data="rows.jsonl"))
+
+    def test_config_keeps_captains_field_names(self):
+        fields = set(inkling_train.Config.__chz_fields__)
+        assert {
+            "data", "image_root", "captain_repo", "config", "max_steps", "eval_every", "log_path",
+            "loss_tokens_per_step", "qa_loss_weight", "context", "preflight",
+        } <= fields
+        config = inkling_train.Config()
+        assert config.lora and config.loss_tokens_per_step is None and config.captain_repo is None
+
+    def test_preflight_refuses_before_any_job(self, tmp_path, tokenizer, monkeypatch):
+        data = tmp_path / "rows.jsonl"
+        data.write_text(json.dumps(_qa_row()) + "\n")
+        monkeypatch.setattr(inkling_task.CaptainInklingTask, "tokenizer", lambda self: tokenizer)
+        monkeypatch.setattr(inkling_train, "train", lambda config, task: pytest.fail("a job was started"))
+        config = inkling_train.Config(data=str(data), preflight=True, max_seq_len=20)
+        with pytest.raises(RowRefused, match="qa#0: encodes to"):
+            inkling_train.main(config)
+
+    def test_the_entry_point_hands_the_task_to_the_runner(self, tmp_path, monkeypatch):
+        seen = {}
+        monkeypatch.setattr(inkling_train, "train", lambda config, task: seen.setdefault("task", task))
+        task = inkling_train.main(
+            inkling_train.Config(data="rows.jsonl", image_root="root", qa_loss_weight=0.3, context="long")
+        )
+        assert seen["task"] is task
+        assert (task.data, task.image_root, task.qa_loss_weight, task.sp_size) == ("rows.jsonl", "root", 0.3, 8)
+        assert callable(task.tokenizer)
