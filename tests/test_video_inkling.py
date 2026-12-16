@@ -404,12 +404,17 @@ class TestRefusals:
             task.preflight(n_train=100, max_seq_len=n - 1, train_batch_size=4)
         task.preflight(n_train=8, max_seq_len=65536, train_batch_size=4)
 
-    def test_at_most_four_rows_a_step(self):
-        check_batch(4)
-        with pytest.raises(ValueError, match="at most 4 rows a step"):
-            check_batch(5)
-        with pytest.raises(ValueError, match="at most 4 rows"):
-            video_train.main(video_train.Config(train_batch_size=8, tokenizer=str(TOKENIZER)))
+    def test_the_row_cap_is_the_batchs_media_items_over_the_frames_a_row(self):
+        check_batch(32)
+        with pytest.raises(ValueError, match="at most 32 rows a step at 32 frames a row"):
+            check_batch(33)
+        check_batch(256, num_frames=4)
+        with pytest.raises(ValueError, match="at most 256 rows a step at 4 frames a row"):
+            check_batch(257, num_frames=4)
+        with pytest.raises(ValueError, match="at most 32 rows a step"):
+            check_batch(33, num_frames=-1)
+        with pytest.raises(ValueError, match="at most 32 rows"):
+            video_train.main(video_train.Config(train_batch_size=64, tokenizer=str(TOKENIZER)))
 
 
 # ─── Job ──────────────────────────────────────────────────────────────────────

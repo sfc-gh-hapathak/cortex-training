@@ -43,9 +43,9 @@ logger = logging.getLogger(__name__)
 
 # Sampling's default frame count (the engine's num_frames): a clip with fewer frames is served whole.
 NUM_FRAMES = 32
-# A training batch carries at most this many media items; a row is at most NUM_FRAMES of them.
+# A training batch carries at most this many media items; a row is at most num_frames of them, so a step takes at
+# most MAX_BATCH_MEDIA // num_frames rows (32 at NUM_FRAMES).
 MAX_BATCH_MEDIA = 1024
-MAX_ROWS_PER_STEP = 4
 
 _ROW_ERRORS = (ValueError, OSError, KeyError, TypeError, AttributeError)
 
@@ -234,15 +234,16 @@ class VideoInklingTask:
         return None
 
 
+def max_rows_per_step(num_frames: int = NUM_FRAMES) -> int:
+    """The rows a step takes when each has up to ``num_frames`` frames (-1: NUM_FRAMES): ``MAX_BATCH_MEDIA`` items."""
+    return MAX_BATCH_MEDIA // (NUM_FRAMES if num_frames == -1 else num_frames)
+
+
 def check_batch(train_batch_size: int, num_frames: int = NUM_FRAMES) -> None:
-    """Refuse a step of more than ``MAX_ROWS_PER_STEP`` rows, or more media items than a training batch carries."""
-    if train_batch_size > MAX_ROWS_PER_STEP:
-        raise ValueError(
-            f"train_batch_size={train_batch_size}: at most {MAX_ROWS_PER_STEP} rows a step at {NUM_FRAMES} frames a row"
-        )
+    """Refuse a step whose rows could carry more media items than a training batch does."""
     frames = NUM_FRAMES if num_frames == -1 else num_frames
-    if train_batch_size * frames > MAX_BATCH_MEDIA:
+    if train_batch_size > max_rows_per_step(frames):
         raise ValueError(
-            f"train_batch_size={train_batch_size} rows of up to {frames} frames exceed "
-            f"{MAX_BATCH_MEDIA} media items a batch"
+            f"train_batch_size={train_batch_size}: at most {max_rows_per_step(frames)} rows a step at {frames} "
+            f"frames a row ({MAX_BATCH_MEDIA} media items a batch)"
         )
