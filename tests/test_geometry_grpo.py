@@ -286,3 +286,86 @@ def test_an_inkling_catalog_job_is_lora_on_h200(catalog_job):
     assert {sub["model_name"] for sub in body["sub_job_configs"]} == {geometry_train.INKLING_2_SMALL}
     assert body["hardware"] == "H200"
     assert "peft_config" in _training(body)
+
+
+@pytest.mark.parametrize("context", ["standard", "long"])
+def test_an_inkling_lora_job_keeps_its_lora_layout(catalog_job, context):
+    training = _training(catalog_job(model=geometry_train.INKLING_2_SMALL, lora=True, context=context))
+    ds = training["ds_config"]
+
+    assert (training["n_gpus"], training["ep_size"], training["sp_size"], training["train_batch_size"]) == (32, 32, 8, 4)
+    assert training["optimizer"]["lr"] == 0.0001
+    assert ds["zero_optimization"]["stage"] == 2 and "offload_optimizer" not in ds["zero_optimization"]
+    assert ds["bf16"] == {"enabled": True}
+    assert ds["data_types"] == {"grad_accum_dtype": "fp32"}
+    assert training["model_options"]["checkpointing"]["offload"] == (context == "long")
+
+
+@pytest.mark.parametrize(("context", "sp_size", "batch", "offload"), [("standard", 8, 4, False), ("long", 16, 2, True)])
+def test_an_inkling_full_weight_job_takes_the_catalog_s_full_layout(catalog_job, context, sp_size, batch, offload):
+    body = catalog_job(model=geometry_train.INKLING_2_SMALL, lora=False, context=context)
+    training = _training(body)
+    sampling = next(sub for sub in body["sub_job_configs"] if sub["job_type"] == "sampling")["inference_config"]
+    ds = training["ds_config"]
+
+    assert "peft_config" not in training and "peft_config" not in sampling
+    assert (training["n_gpus"], training["ep_size"], training["sp_size"]) == (32, 32, sp_size)
+    assert (training["train_batch_size"], ds["train_batch_size"], ds["train_micro_batch_size_per_gpu"]) == (
+        batch,
+        batch,
+        1,
+    )
+    assert training["attn_implementation"] == "flex_attention"
+    assert training["model_options"]["moe"]["comm_backend"] == "uccl"
+    assert training["model_options"]["lm_head"] == {"token_chunk_size": 2048}
+    assert training["model_options"]["checkpointing"]["offload"] is offload
+    assert ds["zero_optimization"]["offload_optimizer"]["device"] == "cpu"
+    assert ds["bf16"] == {"enabled": True, "bf16_master_weights_and_grads": True, "bf16_optimizer_states": True}
+    assert "data_types" not in ds
+    # rl_quickstart/overrides-full.json's GRPO rate.
+    assert training["optimizer"]["lr"] == 3e-6
+    engine = sampling["vllm_config"]["extra_engine_kwargs"]
+    assert engine["tokenizer_mode"] == "inkling" and engine["enable_prefix_caching"] is False
+
+
+def _main_config(monkeypatch, **settings):
+    seen = []
+    monkeypatch.setattr(geometry_train, "GeometryTask", lambda **kwargs: SimpleNamespace(**kwargs))
+    monkeypatch.setattr(geometry_train, "train", lambda config, task: seen.append(config))
+    geometry_train.main(geometry_train.Config(**settings))
+    [config] = seen
+    return config
+
+
+@pytest.mark.parametrize("weight_sync_format", [None, "hf"])
+def test_an_inkling_full_weight_run_syncs_hf(monkeypatch, weight_sync_format):
+    config = _main_config(
+        monkeypatch, model=geometry_train.INKLING_2_SMALL, lora=False, weight_sync_format=weight_sync_format
+    )
+
+    assert config.weight_sync_format == "hf"
+
+
+def test_an_inkling_full_weight_run_refuses_a_vllm_sync_before_any_job(monkeypatch):
+    monkeypatch.setattr(geometry_train, "train", lambda config, task: pytest.fail("a job was started"))
+
+    with pytest.raises(ValueError, match="weight_sync_format=vllm is refused"):
+        geometry_train.main(
+            geometry_train.Config(model=geometry_train.INKLING_2_SMALL, lora=False, weight_sync_format="vllm")
+        )
+
+
+@pytest.mark.parametrize(
+    ("model", "lora", "weight_sync_format"),
+    [
+        (geometry_train.INKLING_2_SMALL, True, None),
+        (geometry_train.INKLING_2_SMALL, True, "vllm"),
+        (geometry_train.QWEN3_6_35B_A3B, False, None),
+        (geometry_train.QWEN3_6_35B_A3B, False, "vllm"),
+        (geometry_train.QWEN3_8_27B, False, None),
+    ],
+)
+def test_other_runs_keep_their_weight_sync_format(monkeypatch, model, lora, weight_sync_format):
+    config = _main_config(monkeypatch, model=model, lora=lora, weight_sync_format=weight_sync_format)
+
+    assert config.weight_sync_format == weight_sync_format

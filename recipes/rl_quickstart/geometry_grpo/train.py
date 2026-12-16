@@ -7,9 +7,11 @@ from recipes.rl_quickstart.runner import train
 QWEN3_8_27B = "Qwen/Qwen3.8-27B"
 QWEN3_6_35B_A3B = "Qwen/Qwen3.6-35B-A3B"
 EXAMPLE_MODELS = (QWEN3_6_35B_A3B, QWEN3_8_27B)
-# Experimental, LoRA on H200 only (its catalog entry): takes tinker-cookbook's renderer for it (tml_v0) when the
-# installed cookbook has one, else its own tokenizer and eos; no Qwen renderer default.
+# Experimental, on H200 only (its catalog entry): takes tinker-cookbook's renderer for it (tml_v0) when the
+# installed cookbook has one, else its own tokenizer and eos; no Qwen renderer default. Full-weight (lora=false)
+# syncs weights as hf: its training adapter has no direct vLLM export, so a vllm sync is refused.
 INKLING_2_SMALL = "thinkingmachines/Inkling-2-Small-MXFP8"
+INKLING_FULL_WEIGHT_SYNC_FORMAT = "hf"
 # Qwen3.5's chat format without thinking, for the example's models: tinker-cookbook's default renderers for them
 # think, which 1,024 response tokens can't hold.
 EXAMPLE_RENDERER = "qwen3_5_disable_thinking"
@@ -68,8 +70,8 @@ class Config:
     eval_every: int = 5
     eval_temperature: float | None = 0.0
     eval_max_tokens: int | None = None
-    # Full-parameter weight sync format, vllm or hf; None uses the server default.
-    # LoRA jobs always sync lora.
+    # Full-parameter weight sync format, vllm or hf; None uses the server default (hf for Inkling 2 Small, which
+    # refuses vllm). LoRA jobs always sync lora.
     weight_sync_format: str | None = None
     weight_sync_bucket_size: int | None = None
 
@@ -79,7 +81,21 @@ class Config:
     sf_tracking: bool = False
 
 
+def full_weight_sync_format(config: Config) -> Config:
+    """``config`` with Inkling 2 Small's full-weight sync format: hf by default, and vllm refused."""
+    if config.lora or config.model != INKLING_2_SMALL:
+        return config
+    if config.weight_sync_format not in (None, INKLING_FULL_WEIGHT_SYNC_FORMAT):
+        raise ValueError(
+            f"Inkling 2 Small with lora=false syncs weights as {INKLING_FULL_WEIGHT_SYNC_FORMAT} only: its training "
+            f"adapter has no direct vLLM export, so weight_sync_format={config.weight_sync_format} is refused. "
+            f"Omit weight_sync_format or pass weight_sync_format={INKLING_FULL_WEIGHT_SYNC_FORMAT}."
+        )
+    return chz.replace(config, weight_sync_format=INKLING_FULL_WEIGHT_SYNC_FORMAT)
+
+
 def main(config: Config) -> None:
+    config = full_weight_sync_format(config)
     if config.model in EXAMPLE_MODELS:
         config = chz.replace(config, renderer_name=config.renderer_name or EXAMPLE_RENDERER)
     n_test = 128 if config.n_test is None else config.n_test
