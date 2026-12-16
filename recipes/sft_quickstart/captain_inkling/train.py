@@ -57,10 +57,10 @@ class Config:
     qa_loss_weight: float = 0.5
     mask_text_hints: float = 0.0
     mask_seed: int = 0
-    # Encode every row the run uses, and lay out every step as the job packs it, before creating the job, so
-    # a row or step the job would refuse (an image in an assistant message, a row over max_seq_len, a step's
-    # packed call that no window width and row order keeps every image whole in, fewer rows a step than
-    # data-parallel shards) fails up front, by name, rather than at its step.
+    # Encode every row the run uses before creating the job, so a row or step the job would refuse (an image in
+    # an assistant message, a row over max_seq_len, fewer rows a step than data-parallel shards) fails up front,
+    # by name, rather than at its step. No step is refused for an image across sequence-parallel windows: the
+    # job lets Inkling 2 images cross them.
     preflight: bool = False
 
     # Passing a tag also turns on the create-job debug options for the run.

@@ -36,17 +36,10 @@ truncating or replacing them, as it does a row that is malformed otherwise (no `
 arguments that are not an object, an image without a file path, an `images` list that is not its image parts' own
 paths in order).
 
-The job also refuses a step whose images it cannot keep whole on one sequence-parallel rank. It packs each step's rows
-into calls (the rows split over `n_gpus // sp_size` data-parallel shards, then grouped on their real lengths, padding
-not counted, under `mb_spec.max_tokens_per_mb`, 10240 when unset), and for a call of `L` tokens with images tries
-window widths from `ceil(L / sp_size)` (or its longest image, if longer) up to the wider of `ceil(L / sp_size)` and
-`max_tokens_per_mb // sp_size`, and orders of its rows, refusing the call only when no width and order keeps every
-image's pads inside one window. It also refuses every step of fewer rows than data-parallel shards. With
-`preflight=true`, every row the run uses is encoded and every step it feeds (file order, `train_batch_size` rows a
-step) is laid out this way before the job is created, and the run stops listing the refused rows, or else the refused
-calls with their rows and what would lay them out (a lower `sp_size`, other rows, or, when a window narrower than the
-whole call fits, the `mb_spec.max_tokens_per_mb` it takes, set in a `job_config=` file). Without it, a refused row
-stops the run at its step, and the job refuses a step whose call no layout fits.
+The job lets an Inkling 2 image's tokens cross sequence-parallel windows, so no step is refused for where its images
+fall. It refuses every step of fewer rows than data-parallel shards (`n_gpus // sp_size`). With `preflight=true`,
+every row the run uses is encoded before the job is created, and the run stops listing the refused rows (or the
+step size the job refuses). Without it, a refused row stops the run at its step.
 
 ## Run
 

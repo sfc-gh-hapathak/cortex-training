@@ -15,8 +15,8 @@ and applies FORMAT.md's supervision rules to Inkling's assistant spans:
 
 A row is refused (``RowRefused``, naming it by its ``id`` or ``row <i>``) when it puts an image in an assistant
 message, lists ``images`` that are not its image parts' own paths, or encodes past the job's ``max_seq_len``: no row
-is truncated or substituted. ``preflight`` also refuses a step whose packed sequence-parallel call no window width and
-row order the job tries keeps each image whole in one window (``sp_layout.refused_calls``), naming the call's rows.
+is truncated or substituted. The job lets an Inkling 2 image cross sequence-parallel windows, so no step is refused
+for where its images fall.
 """
 
 from __future__ import annotations
@@ -36,7 +36,6 @@ from recipes import inkling_chat
 from recipes.sft_quickstart.captain.task import ConstantNormalizedCrossEntropy
 from recipes.sft_quickstart.captain.task import encoded_image
 from recipes.sft_quickstart.captain.task import import_captain_sft
-from recipes.sft_quickstart.captain_inkling import sp_layout
 from recipes.sft_quickstart.runner import CausalCrossEntropy
 from recipes.utils import RowMedia
 from recipes.utils import TrainSequence
@@ -141,10 +140,6 @@ def image_runs(ids: list[int]) -> list[tuple[int, int]]:
     return runs
 
 
-def _plural(count: int, noun: str) -> str:
-    return f"{count} {noun}" if count == 1 else f"{count} {noun}s"
-
-
 @dataclass
 class CaptainInklingTask:
     data: str
@@ -158,8 +153,8 @@ class CaptainInklingTask:
     # CaPtain's constant normalizer C; None trains on each step's token-weighted mean.
     loss_tokens_per_step: float | None = None
     # The job's sequence-parallel size, data-parallel size (n_gpus // sp_size) and micro-batch token budget
-    # (``mb_spec.max_tokens_per_mb``): they decide how a step's rows pack into calls and the window widths the job
-    # tries to keep each image in one window.
+    # (``mb_spec.max_tokens_per_mb``). preflight refuses a step of fewer rows than dp_size; the job lets Inkling 2
+    # images cross sequence-parallel windows, so none of them refuses a step for where its images fall.
     sp_size: int = 1
     dp_size: int = 1
     max_tokens_per_mb: int = DEFAULT_MAX_TOKENS_PER_MB
@@ -294,8 +289,10 @@ class CaptainInklingTask:
         return TrainSequence(input_ids=ids, loss_mask=loss_mask, media=media)
 
     def preflight(self, *, n_train: int, max_seq_len: int, train_batch_size: int = 1) -> None:
-        """Before any job: encode every distinct row the first ``n_train`` rows use, then lay out every distinct step
-        of ``train_batch_size`` rows as the job packs it; raise listing the refused rows, else the refused steps."""
+        """Before any job: encode every distinct row the first ``n_train`` rows use; raise listing the refused rows.
+
+        No step is refused for an image across sequence-parallel windows: the job lets Inkling 2 images cross them.
+        """
         if train_batch_size < self.dp_size:
             raise ValueError(
                 f"train_batch_size={train_batch_size} is less than the job's data-parallel size n_gpus // sp_size = "
@@ -305,91 +302,16 @@ class CaptainInklingTask:
         # Load the tokenizer once, before the rows: one that does not load fails here with its own error.
         self.tokenizer()
         failures = []
-        # Only each row's length and image spans are kept, not its ids or image bytes.
-        layouts: dict[int, tuple[int, tuple[tuple[int, int], ...]]] = {}
         for index in range(n_rows):
             try:
-                ids = self.encode(index, max_seq_len=max_seq_len).input_ids
+                self.encode(index, max_seq_len=max_seq_len)
             except RowRefused as error:
                 failures.append(str(error))
-            else:
-                layouts[index] = (len(ids), tuple(image_runs(ids)))
             if (index + 1) % 1000 == 0:
                 logger.info("preflight: %d of %d rows encoded", index + 1, n_rows)
         if failures:
             raise RowRefused(f"{len(failures)} of {n_rows} rows would be refused:\n" + "\n".join(failures[:20]))
-        steps = self.step_rows(n_train=n_train, train_batch_size=train_batch_size)
-        refused = []
-        for step, indices in steps:
-            lengths = [layouts[index][0] for index in indices]
-            spans = [layouts[index][1] for index in indices]
-            for call in self.refused_step_calls(lengths, spans):
-                names = ", ".join(row_name(self.rows()[indices[position]], indices[position]) for position in call)
-                reason = self.straddle_reason(
-                    [lengths[position] for position in call], [spans[position] for position in call]
-                )
-                refused.append(f"step {step} ({names}): {reason}")
-        if refused:
-            raise RowRefused(
-                f"{_plural(len(refused), 'call')} in {_plural(len(steps), 'distinct step')} would be refused:\n"
-                + "\n".join(refused[:20])
-            )
-        logger.info(
-            "preflight: all %d rows encode within max_seq_len=%d and %s lay out at sp_size=%d, dp_size=%d, "
-            "max_tokens_per_mb=%d",
-            n_rows,
-            max_seq_len,
-            _plural(len(steps), "distinct step"),
-            self.sp_size,
-            self.dp_size,
-            self.max_tokens_per_mb,
-        )
-
-    def step_rows(self, *, n_train: int, train_batch_size: int) -> list[tuple[int, list[int]]]:
-        """``(step, row indices)`` of each distinct step the runner feeds: file order, repeated, whole steps only."""
-        n_rows = len(self.rows())
-        steps = []
-        seen = set()
-        for step in range(n_train // train_batch_size):
-            indices = [(step * train_batch_size + offset) % n_rows for offset in range(train_batch_size)]
-            if tuple(indices) in seen:
-                if (step * train_batch_size) % n_rows == 0:
-                    break
-                continue
-            seen.add(tuple(indices))
-            steps.append((step, indices))
-        return steps
-
-    def refused_step_calls(self, lengths: list[int], spans: list[tuple[tuple[int, int], ...]]) -> list[list[int]]:
-        """The step's packed calls (positions in the step) the job would refuse for an image across windows.
-
-        ``lengths`` are the rows' own token counts (the job packs real tokens, so padding never counts) and ``spans``
-        each row's image pads ``[start, end)``.
-        """
-        return sp_layout.refused_calls(
-            lengths, spans, sp_size=self.sp_size, dp_size=self.dp_size, max_tokens_per_mb=self.max_tokens_per_mb
-        )
-
-    def straddle_reason(self, lengths: list[int], spans: list[tuple[tuple[int, int], ...]]) -> str:
-        """Why a call of rows with these lengths and spans is refused, and what would lay it out."""
-        reason = (
-            f"no sequence-parallel window width up to max(ceil({sum(lengths)} / sp_size), max_tokens_per_mb // "
-            f"sp_size) and no order of its {_plural(len(lengths), 'packed row')} keeps each image's pads in one window "
-            f"(sp_size={self.sp_size}, dp_size={self.dp_size}, max_tokens_per_mb={self.max_tokens_per_mb})"
-        )
-        # A larger budget widens the windows, but it only helps when a window narrower than the whole call fits
-        # these rows (it can also pack more rows into the call): name that budget only then.
-        total = sum(lengths)
-        wide = None
-        if total > 1:
-            wide = sp_layout.straddle_free_layout(lengths, spans, self.sp_size, self.sp_size * (total - 1))
-        if wide is not None and wide[1] > self.max_tokens_per_mb // self.sp_size:
-            return (
-                f"{reason}; a window of {wide[1]} tokens fits these rows (mb_spec.max_tokens_per_mb >= "
-                f"{self.sp_size * wide[1]}, which can also pack more rows into a call), or lower sp_size or change "
-                "the rows"
-            )
-        return f"{reason}; lower sp_size or change the rows"
+        logger.info("preflight: all %d rows encode within max_seq_len=%d", n_rows, max_seq_len)
 
     def build_sequence(self, row: dict, renderer: Any, *, max_seq_len: int) -> TrainSequence:
         del renderer  # Rendered with the task's own tokenizer (the runner passes None).

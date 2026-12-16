@@ -26,7 +26,6 @@ for _module in ("chz", "datasets", "jinja2", "PIL", "transformers"):
 import torch  # noqa: E402
 
 from recipes import inkling_chat  # noqa: E402
-from recipes.sft_quickstart.captain_inkling import sp_layout  # noqa: E402
 from recipes.sft_quickstart.captain_inkling import task as inkling_task  # noqa: E402
 from recipes.sft_quickstart.captain_inkling import train as inkling_train  # noqa: E402
 from recipes.sft_quickstart.captain_inkling.task import CaptainInklingTask  # noqa: E402
@@ -258,16 +257,6 @@ def _qa_task_ids(tmp_path, tokenizer, row):
     return _expected_ids(tokenizer, row, [])
 
 
-def _fitting_window(ids, sp_size, max_tokens_per_mb=inkling_task.DEFAULT_MAX_TOKENS_PER_MB):
-    """The narrowest window the job takes for a call that holds this row alone, or None when it refuses the call."""
-    if sp_size <= 1:
-        return len(ids)
-    layout = sp_layout.straddle_free_layout(
-        [len(ids)], [tuple(inkling_task.image_runs(ids))], sp_size, max_tokens_per_mb
-    )
-    return None if layout is None else layout[1]
-
-
 def _weights(sequence) -> list[float]:
     """The per-token weights the loss mask shifts: weights[i + 1] = loss_mask[i]."""
     return [0.0] + sequence.loss_mask[:-1]
@@ -340,39 +329,18 @@ class TestRefusals:
         with pytest.raises(RowRefused, match=rf"^ep#req-002: encodes to {n} tokens.*max_seq_len={n - 1}"):
             task.encode(0, max_seq_len=n - 1)
 
-    def test_a_row_no_window_width_fits_is_refused_by_name(self, tmp_path, tokenizer, images):
+    def test_a_step_whose_image_crosses_a_window_is_not_refused(self, tmp_path, tokenizer, images):
+        # The job lets Inkling 2 images cross sequence-parallel windows: at every sp_size and budget, however the
+        # windows cut the images, preflight refuses no step.
         ids = _task(tmp_path, tokenizer, [_agent_row()]).encode(0, max_seq_len=65536).input_ids
-        # The sp sizes whose narrowest window cuts an image (a budget of one token tries only that width).
-        cutting = next(sp for sp in range(2, len(ids)) if _fitting_window(ids, sp, 1) is None)
-        clean = next(sp for sp in range(2, len(ids)) if _fitting_window(ids, sp, 1) is not None)
-        _task(tmp_path, tokenizer, [_agent_row()], sp_size=clean, max_tokens_per_mb=1).preflight(
-            n_train=1, max_seq_len=65536
-        )
-        task = _task(tmp_path, tokenizer, [_agent_row()], sp_size=cutting, max_tokens_per_mb=1)
-        # encode leaves the window rule to the step: only preflight knows which rows share a call.
-        task.encode(0, max_seq_len=65536)
-        with pytest.raises(RowRefused) as error:
-            task.preflight(n_train=1, max_seq_len=65536)
-        lines = str(error.value).splitlines()
-        assert lines[0] == "1 call in 1 distinct step would be refused:"
-        assert lines[1].startswith("step 0 (ep#req-002): no sequence-parallel window width up to max(ceil(")
-        assert f"(sp_size={cutting}, dp_size=1, max_tokens_per_mb=1); a window of " in lines[1]
-        width = _fitting_window(ids, cutting)
-        assert f"a window of {width} tokens fits these rows (mb_spec.max_tokens_per_mb >= {cutting * width}" in lines[1]
-        # The default budget lets the job widen the windows until the images fit.
-        _task(tmp_path, tokenizer, [_agent_row()], sp_size=cutting).preflight(n_train=1, max_seq_len=65536)
-
-    def test_the_advice_names_a_budget_only_when_a_wider_window_would_fit(self, tmp_path, tokenizer):
-        task = _task(tmp_path, tokenizer, [_qa_row()], sp_size=2, max_tokens_per_mb=4)
-        # Six tokens, pads at 2-5: windows of 3 and 4 cut them, 5 holds them, and 5 is past 4 // 2.
-        assert "a window of 5 tokens fits these rows (mb_spec.max_tokens_per_mb >= 10," in task.straddle_reason(
-            [6], [((2, 5),)]
-        )
-        # Four tokens, pads at 1-4: only a window holding the whole call fits, so no budget is named.
-        reason = task.straddle_reason([4], [((1, 4),)])
-        assert "max_tokens_per_mb >=" not in reason and reason.endswith("; lower sp_size or change the rows")
-        assert "of its 1 packed row keeps" in reason
-        assert "of its 2 packed rows keeps" in task.straddle_reason([2, 4], [(), ((1, 4),)])
+        runs = inkling_task.image_runs(ids)
+        cutting = next(sp for sp in range(2, len(ids)) if any(
+            start // -(-len(ids) // sp) != (end - 1) // -(-len(ids) // sp) for start, end in runs
+        ))
+        for sp in (cutting, 2, 8):
+            for budget in (1, inkling_task.DEFAULT_MAX_TOKENS_PER_MB):
+                task = _task(tmp_path, tokenizer, [_agent_row(), _qa_row()], sp_size=sp, max_tokens_per_mb=budget)
+                task.preflight(n_train=4, max_seq_len=65536, train_batch_size=2)
 
     def test_preflight_refuses_fewer_rows_a_step_than_data_parallel_shards(self, tmp_path, tokenizer):
         task = _task(tmp_path, tokenizer, [_qa_row()], sp_size=8, dp_size=4)
@@ -380,101 +348,8 @@ class TestRefusals:
             task.preflight(n_train=8, max_seq_len=65536, train_batch_size=2)
         task.preflight(n_train=8, max_seq_len=65536, train_batch_size=4)
 
-    def test_preflight_lays_out_steps_from_each_rows_own_length_and_spans(self, tmp_path, tokenizer, images, monkeypatch):
-        rows = [_qa_row(), _agent_row()]
-        task = _task(tmp_path, tokenizer, rows, sp_size=8)
-        ids = [task.encode(index, max_seq_len=65536).input_ids for index in range(2)]
-        seen = []
-
-        def refused_calls(lengths, spans, **settings):
-            seen.append((lengths, spans, settings))
-            return []
-
-        monkeypatch.setattr(inkling_task.sp_layout, "refused_calls", refused_calls)
-        task.preflight(n_train=2, max_seq_len=65536, train_batch_size=2)
-        # No padding: the QA row's length is its own, not the agent row's; only lengths and spans reach the layout.
-        ((lengths, spans, settings),) = seen
-        assert lengths == [len(ids[0]), len(ids[1])]
-        assert spans == [(), tuple(inkling_task.image_runs(ids[1]))]
-        assert settings == {"sp_size": 8, "dp_size": 1, "max_tokens_per_mb": 10240}
-
-    def test_one_row_per_call_is_the_per_row_rule(self, tmp_path, tokenizer, images):
-        ids = _task(tmp_path, tokenizer, [_agent_row()]).encode(0, max_seq_len=65536).input_ids
-        spans = [tuple(inkling_task.image_runs(ids))]
-        for budget in (1, len(ids), inkling_task.DEFAULT_MAX_TOKENS_PER_MB):
-            for sp in range(2, 40):
-                task = _task(tmp_path, tokenizer, [_agent_row()], sp_size=sp, max_tokens_per_mb=budget)
-                per_row = _fitting_window(ids, sp, budget) is None
-                assert bool(task.refused_step_calls([len(ids)], spans)) == per_row, (budget, sp)
-
-    def test_rows_that_fit_alone_can_be_refused_packed(self):
-        # Rows of 2, 3 and 8 tokens pack into one call of 13 under a budget of 15. Alone, each fits (the 8-token
-        # row's image at 4-6 sits in a window of 2), but packed at sp_size 4 the only width is ceil(13 / 4) = 4, and
-        # no order of the three keeps all three images inside windows of 4.
-        lengths, spans = [2, 3, 8], [((0, 2),), ((0, 3),), ((4, 6),)]
-        for length, row_spans in zip(lengths, spans):
-            assert sp_layout.straddle_free_layout([length], [row_spans], 4, 15) is not None
-        assert sp_layout.step_calls(lengths, 1, 15) == [[0, 1, 2]]
-        assert sp_layout.refused_calls(lengths, spans, sp_size=4, dp_size=1, max_tokens_per_mb=15) == [[0, 1, 2]]
-        # Under a budget of 12 they do not all pack together, and each call fits.
-        assert sp_layout.refused_calls(lengths, spans, sp_size=4, dp_size=1, max_tokens_per_mb=12) == []
-
-    def test_a_row_refused_alone_can_fit_packed(self):
-        # Alone, the 4-token row's pads at 1-4 need a window of 3 that cuts them; packed after the 2-token row at
-        # sp_size 2 under a budget of 6, the call's window of 3 holds them at 3-6.
-        lengths, spans = [2, 4], [((1, 2),), ((1, 4),)]
-        assert sp_layout.straddle_free_layout([4], [((1, 4),)], 2, 6) is None
-        assert sp_layout.refused_calls(lengths, spans, sp_size=2, dp_size=1, max_tokens_per_mb=6) == []
-        assert sp_layout.straddle_free_layout(lengths, spans, 2, 6) == ([0, 1], 3)
-        # The search tries other orders: given the long row first, it finds the short row first.
-        assert sp_layout.straddle_free_layout(lengths[::-1], spans[::-1], 2, 6) == ([1, 0], 3)
-        # One data-parallel shard per row puts each row in its own call, where the long row is refused.
-        assert sp_layout.refused_calls(lengths, spans, sp_size=2, dp_size=2, max_tokens_per_mb=6) == [[1]]
-
-    def test_the_job_groups_and_splits_rows_as_it_plans_calls(self):
-        assert sp_layout.token_budget_groups([5, 3, 4, 2], 7) == [[0, 3], [1, 2]]
-        assert sp_layout.token_budget_groups([8, 1], 7) == [[0], [1]]
-        # Balanced on length squared: 9 and 1 on one shard, 5 and 5 on the other.
-        assert sp_layout.assign_row_lpt([81, 25, 25, 1], 2) == [[0, 3], [1, 2]]
-        assert sp_layout.split_groups_to_count([[0, 1, 2]], [3, 5, 1], 2) == [[0, 2], [1]]
-        # The other shard needs two calls, so this one splits its group to two.
-        assert sp_layout.step_calls([9, 6, 1, 1], 2, 9) == [[0], [3], [1], [2]]
-
-    def test_preflight_lays_out_each_step_in_feed_order(self, tmp_path, tokenizer):
-        task = _task(tmp_path, tokenizer, [_qa_row(row_id=f"qa#{i}") for i in range(3)])
-        # Steps of 2 over 3 rows: (0, 1), (2, 0), (1, 2), then the cycle repeats.
-        assert task.step_rows(n_train=20, train_batch_size=2) == [(0, [0, 1]), (1, [2, 0]), (2, [1, 2])]
-        assert task.step_rows(n_train=3, train_batch_size=2) == [(0, [0, 1])]
-
-    def test_a_short_row_that_crosses_at_the_narrowest_window_fits_a_wider_one(self):
-        # Sixteen tokens over sp_size 8: windows of 2 cut the pads at 1 and 2, a window of 3 keeps them whole.
-        ids = [MARKER, PAD, PAD] + [1] * 13
-        assert _fitting_window(ids, 8) == 3
-        assert _fitting_window(ids, 8, max_tokens_per_mb=10240) == 3
-        # A budget of 16 tokens stops at 16 // 8 = 2 tokens a window: no width fits.
-        assert _fitting_window(ids, 8, max_tokens_per_mb=16) is None
-        assert _fitting_window(ids, 8, max_tokens_per_mb=24) == 3
-
-    def test_window_widths_start_at_the_longest_image(self):
-        # Pads at 1 to 4 are longer than ceil(8 / 4) = 2: the job starts at 4, and stops at the wider of 2 and the
-        # budget's max_tokens_per_mb // sp_size, so a budget under 16 tries no width and 16 tries only 4, which cuts.
-        ids = [MARKER, PAD, PAD, PAD, PAD, 1, 1, 1]
-        assert _fitting_window(ids, 4, 1) is None
-        assert _fitting_window(ids, 4, 16) is None
-        assert _fitting_window(ids, 4, 20) == 5
-        assert _fitting_window(ids, 4, 40) == 5
-
-    def test_a_row_without_images_always_fits(self, tmp_path, tokenizer):
-        assert _fitting_window([1, 2, 3, 4, 5], 8, max_tokens_per_mb=1) == 1
+    def test_a_row_without_images_passes_preflight(self, tmp_path, tokenizer):
         _task(tmp_path, tokenizer, [_qa_row()], sp_size=8, max_tokens_per_mb=1).preflight(n_train=1, max_seq_len=65536)
-
-    def test_fitting_window_by_hand(self):
-        # Six tokens in two windows of three: pads at 2 and 3 cross the boundary, pads at 3 and 4 do not.
-        ids = [1, MARKER, PAD, PAD, 3, 4]
-        assert _fitting_window(ids, 2, max_tokens_per_mb=6) is None
-        assert _fitting_window(ids, 2) == 4
-        assert _fitting_window(ids, 1, max_tokens_per_mb=1) == 6
-        assert _fitting_window([1, 2, MARKER, PAD, PAD, 3], 2, max_tokens_per_mb=6) == 3
 
     @pytest.mark.parametrize("setting", ["max_tokens_per_mb", "dp_size", "sp_size"])
     def test_sizes_must_be_positive(self, tmp_path, tokenizer, setting):
