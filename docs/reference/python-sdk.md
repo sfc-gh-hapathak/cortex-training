@@ -562,7 +562,7 @@ tokens, convert the clip with `cortex_training.media.video_as_frames` (install t
 from cortex_training.media import video_as_frames
 
 frames = video_as_frames(clip_bytes, tokenizer, num_frames=32)
-frames.input_ids  # per frame: "<{t:.1f} seconds>" tokens, then one 200054 per 40x40 tile
+frames.input_ids  # per frame: "<{t:.1f} seconds>" tokens, the 200005 image marker, then one 200054 per 40x40 tile
 frames.images     # each frame as PNG bytes, in order
 ```
 
