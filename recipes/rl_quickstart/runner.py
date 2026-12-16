@@ -56,13 +56,17 @@ def load_tokenizer(model_name: str):
     return AutoTokenizer.from_pretrained(model_name)
 
 
+def _is_inkling_2(model_name: str) -> bool:
+    return "inkling-2" in model_name.lower()
+
+
 def tokenizer_and_stops(model_name: str, renderer_name: str | None, *, builds_own_prompts: bool = False):
     """``(tokenizer, renderer, renderer_name, stop_sequences)`` for ``model_name``.
 
     A task that builds its own prompts takes only the tokenizer and the stop sequences from a renderer.
-    For such a task, when the installed tinker-cookbook has none for the model (an older one has no entry
-    for Inkling 2 Small) and none is named, the tokenizer is the model's own and sampling stops on its eos
-    token; the renderer is None. Every other task needs the renderer and gets ``build_renderer``'s error.
+    For such a task on an Inkling 2 model, when the installed tinker-cookbook has none for it (an older one
+    has no entry for Inkling 2 Small) and none is named, the tokenizer is the model's own and sampling stops
+    on its eos token; the renderer is None. Every other model and task gets ``build_renderer``'s error.
     """
     if not builds_own_prompts:
         tokenizer, renderer, resolved = build_renderer(model_name, renderer_name)
@@ -70,7 +74,7 @@ def tokenizer_and_stops(model_name: str, renderer_name: str | None, *, builds_ow
     try:
         tokenizer, renderer, resolved = build_renderer(model_name, renderer_name)
     except ValueError:
-        if renderer_name:
+        if renderer_name or not _is_inkling_2(model_name):
             raise
         tokenizer = load_tokenizer(model_name)
         logger.info("tinker_cookbook has no renderer for %s: stopping on its eos token", model_name)

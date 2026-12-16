@@ -17,6 +17,9 @@ def test_a_model_with_a_renderer_takes_its_tokenizer_and_stops(monkeypatch):
     assert runner.tokenizer_and_stops("m", None, builds_own_prompts=True) == (tokenizer, renderer, "tml_v0", [200006])
 
 
+INKLING = "thinkingmachines/Inkling-2-Small-MXFP8"
+
+
 def _no_renderer(model, renderer_name=None):
     raise ValueError(f"tinker_cookbook has no recommended renderer for {model!r}")
 
@@ -26,7 +29,16 @@ def test_a_task_that_builds_its_own_prompts_stops_on_the_models_eos_without_a_re
     monkeypatch.setattr(runner, "build_renderer", _no_renderer)
     monkeypatch.setattr(runner, "load_tokenizer", lambda model: tokenizer)
 
-    assert runner.tokenizer_and_stops("m", None, builds_own_prompts=True) == (tokenizer, None, None, [200006])
+    assert runner.tokenizer_and_stops(INKLING, None, builds_own_prompts=True) == (tokenizer, None, None, [200006])
+
+
+@pytest.mark.parametrize("model", ["Qwen/Qwen3-VL-8B-Instruct", "m"])
+def test_a_model_other_than_inkling_2_keeps_its_error_without_a_renderer(monkeypatch, model):
+    monkeypatch.setattr(runner, "build_renderer", _no_renderer)
+    monkeypatch.setattr(runner, "load_tokenizer", lambda model: pytest.fail("loaded the model's tokenizer"))
+
+    with pytest.raises(ValueError, match="no recommended renderer"):
+        runner.tokenizer_and_stops(model, None, builds_own_prompts=True)
 
 
 def test_a_task_that_needs_the_renderer_keeps_its_error_without_one(monkeypatch):
@@ -49,7 +61,7 @@ def test_a_named_renderer_that_fails_is_not_replaced(monkeypatch):
     monkeypatch.setattr(runner, "build_renderer", _no_renderer)
 
     with pytest.raises(ValueError, match="no recommended renderer"):
-        runner.tokenizer_and_stops("m", "tml_v0", builds_own_prompts=True)
+        runner.tokenizer_and_stops(INKLING, "tml_v0", builds_own_prompts=True)
 
 
 def test_the_pad_id_is_the_tokenizers_pad_then_eos_then_the_stop_token():
