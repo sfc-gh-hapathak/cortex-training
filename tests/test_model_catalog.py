@@ -53,9 +53,11 @@ EXPECTED_FILES = {
     "thinkingmachines/Inkling-2-Small-MXFP8": [
         "standard/h200-inference-full",
         "standard/h200-inference-lora",
+        "standard/h200-training-full",
         "standard/h200-training-lora",
         "long/h200-inference-full",
         "long/h200-inference-lora",
+        "long/h200-training-full",
         "long/h200-training-lora",
     ],
     "Qwen/Qwen3-0.6B": _TRAINABLE_STANDARD + _b300(_TRAINABLE_STANDARD),
@@ -134,10 +136,10 @@ def _config(body: dict) -> dict:
 def test_checked_in_catalog_is_valid():
     assert validate_catalog() == {
         "models": 24,
-        "files": 170,
-        "training": 81,
+        "files": 172,
+        "training": 83,
         "inference": 89,
-        "rl": 78,
+        "rl": 80,
         "distillation": 1,
     }
 

@@ -286,6 +286,3 @@ def test_an_inkling_catalog_job_is_lora_on_h200(catalog_job):
     assert {sub["model_name"] for sub in body["sub_job_configs"]} == {geometry_train.INKLING_2_SMALL}
     assert body["hardware"] == "H200"
     assert "peft_config" in _training(body)
-    # The catalog has no full-weight training file for Inkling 2 Small.
-    with pytest.raises(FileNotFoundError, match="no standard/h200-training-full.json"):
-        catalog_job(model=geometry_train.INKLING_2_SMALL, lora=False)
