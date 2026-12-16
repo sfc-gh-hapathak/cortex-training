@@ -83,7 +83,7 @@ python -m recipes.sft_quickstart.video_inkling.train data=data/train.jsonl image
 | `train_clips=` | 4096 | Without `data=`: how many train clips to draw (four rows each) |
 | `context=` | `standard` | `standard` or `long`, as above |
 | `max_steps=` | 1000 | Steps of `train_batch_size` rows, in order, repeating the rows as needed |
-| `lr=`, `train_batch_size=`, `max_seq_len=` | the catalog's | Override the catalog's values; at most 4 rows a step |
+| `lr=`, `train_batch_size=`, `max_seq_len=` | the catalog's | Override the catalog's values; at most 32 rows a step |
 | `reasoning_effort=` | `none` | The chat template's thinking effort for every row (use the same when evaluating) |
 | `tokenizer=` | `model` | Inkling 2's tokenizer and chat template (model id or directory) |
 | `preflight=` | `false` | Check every row the run uses before creating the job, as below |
@@ -91,8 +91,8 @@ python -m recipes.sft_quickstart.video_inkling.train data=data/train.jsonl image
 ## Refused rows and steps
 
 The task refuses (`RowRefused`, naming the row by its `id`) a row longer than `max_seq_len` and a row with more
-frames than sampling takes (32). A step of more than 4 rows (at 32 frames a row; a training batch carries at most
-1,024 media items) is refused before the job. With `preflight=true`, every row the run uses is encoded before the job
+frames than sampling takes (32). A step of more rows than a training batch's 1,024 media items hold at
+`num_frames` frames a row (32 rows at 32 frames) is refused before the job. With `preflight=true`, every row the run uses is encoded before the job
 is created, and the run stops listing the refused rows; without it, a refused row stops the run at its step.
 
 The job packs each step's rows into sequence-parallel calls (`sp_size` 8, `dp_size` = `n_gpus // sp_size` = 4, and
