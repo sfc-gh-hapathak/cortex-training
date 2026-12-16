@@ -141,13 +141,16 @@ def test_a_default_run_takes_the_examples_release_image(catalog_job):
 INKLING_IMAGE_TAG = "release_inkling"
 
 
+@pytest.mark.parametrize("tag", ["default", None, ""])
 @pytest.mark.parametrize("lora", [True, False])
-def test_an_inkling_run_without_an_image_tag_is_refused_before_any_job(monkeypatch, lora):
+def test_an_inkling_run_without_an_image_tag_is_refused_before_any_job(monkeypatch, lora, tag):
     monkeypatch.setattr(geometry_train, "GeometryTask", lambda **kwargs: pytest.fail("built the task"))
     monkeypatch.setattr(geometry_train, "train", lambda config, task: pytest.fail("created a job"))
+    # The example's Qwen tag (the default), or no tag at all: neither names an image with Inkling 2 support.
+    settings = {} if tag == "default" else {"debug_image_tag": tag}
 
     with pytest.raises(ValueError, match="debug_image_tag="):
-        geometry_train.main(geometry_train.Config(model=geometry_train.INKLING_2_SMALL, lora=lora))
+        geometry_train.main(geometry_train.Config(model=geometry_train.INKLING_2_SMALL, lora=lora, **settings))
 
 
 def test_an_inkling_run_with_an_image_tag_goes_ahead(monkeypatch):
