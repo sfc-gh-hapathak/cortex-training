@@ -50,6 +50,34 @@ _EXAMPLE_DIR = Path(__file__).resolve().parent
 CONFIGS_DIR = _EXAMPLE_DIR / "configs"
 
 
+def load_tokenizer(model_name: str):
+    from transformers import AutoTokenizer
+
+    return AutoTokenizer.from_pretrained(model_name)
+
+
+def tokenizer_and_stops(model_name: str, renderer_name: str | None, *, builds_own_prompts: bool = False):
+    """``(tokenizer, renderer, renderer_name, stop_sequences)`` for ``model_name``.
+
+    A task that builds its own prompts takes only the tokenizer and the stop sequences from a renderer.
+    For such a task, when the installed tinker-cookbook has none for the model (an older one has no entry
+    for Inkling 2 Small) and none is named, the tokenizer is the model's own and sampling stops on its eos
+    token; the renderer is None. Every other task needs the renderer and gets ``build_renderer``'s error.
+    """
+    if not builds_own_prompts:
+        tokenizer, renderer, resolved = build_renderer(model_name, renderer_name)
+        return tokenizer, renderer, resolved, renderer.get_stop_sequences()
+    try:
+        tokenizer, renderer, resolved = build_renderer(model_name, renderer_name)
+    except ValueError:
+        if renderer_name:
+            raise
+        tokenizer = load_tokenizer(model_name)
+        logger.info("tinker_cookbook has no renderer for %s: stopping on its eos token", model_name)
+        return tokenizer, None, None, [int(tokenizer.eos_token_id)]
+    return tokenizer, renderer, resolved, renderer.get_stop_sequences()
+
+
 class Config(Protocol):
     # Legacy JSON connection file. Omit it to use `connection` or the default profile.
     config: str | None = None
@@ -87,6 +115,9 @@ class Config(Protocol):
 class Task(Protocol):
     name: str
     evaluation_name: str
+    # True for a task whose build_prompt and make_evaluator do not use the renderer; only such a task
+    # runs on a model tinker-cookbook has no renderer for. A task without the attribute needs the renderer.
+    builds_own_prompts: bool = False
 
     def load(self, *, seed: int): ...
 
@@ -268,7 +299,9 @@ def train(config: Config, task: Task) -> None:
     seed = training_sub.get("seed", sampling_sub.get("seed", 42))
     seed = 42 if seed is None else int(seed)
 
-    tokenizer, renderer, renderer_name = build_renderer(model_name, config.renderer_name)
+    tokenizer, renderer, renderer_name, stop_sequences = tokenizer_and_stops(
+        model_name, config.renderer_name, builds_own_prompts=getattr(task, "builds_own_prompts", False)
+    )
     pad_token_id = tokenizer.pad_token_id or tokenizer.eos_token_id
     logger.info("Using renderer: %s", renderer_name)
 
@@ -291,9 +324,9 @@ def train(config: Config, task: Task) -> None:
     )
 
     stop_params = (
-        router_replay_stop_params(renderer.get_stop_sequences(), tokenizer)
+        router_replay_stop_params(stop_sequences, tokenizer)
         if router_replay
-        else stop_params_for(renderer.get_stop_sequences())
+        else stop_params_for(stop_sequences)
     )
     sampling_params = {
         "max_tokens": config.max_tokens,

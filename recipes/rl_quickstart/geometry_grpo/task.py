@@ -26,6 +26,7 @@ from dataclasses import dataclass
 from dataclasses import field
 from functools import cached_property
 from typing import Any
+from typing import ClassVar
 
 from cortex_training.model_input import EncodedTextChunk
 from cortex_training.model_input import ImageChunk
@@ -238,6 +239,8 @@ class GeometryTask:
     media_preprocessing: str = "server"
     name: str = "Geometry3K"
     evaluation_name: str = "Geometry3K (test split)"
+    # The prompts come from the model's processor or chat template, not from a tinker-cookbook renderer.
+    builds_own_prompts: ClassVar[bool] = True
 
     def __post_init__(self) -> None:
         if self.media_preprocessing not in MEDIA_PREPROCESSING:
