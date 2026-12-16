@@ -416,6 +416,11 @@ class TestRefusals:
 
 
 class TestJob:
+    def test_the_examples_overrides_file_is_comment_only(self):
+        # Every example ships an overrides.json with a "_comment"; this one keeps the catalog's layout as it is.
+        overrides = json.loads((Path(video_train.__file__).parent / "overrides.json").read_text())
+        assert set(overrides) == {"_comment"} and overrides["_comment"]
+
     @pytest.mark.parametrize(("context", "max_seq_len"), [("standard", 65536), ("long", 262144)])
     def test_the_job_is_the_catalogs_lora_layout(self, context, max_seq_len):
         config = video_train.Config(context=context)
