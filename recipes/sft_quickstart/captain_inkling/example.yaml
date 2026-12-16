@@ -4,6 +4,7 @@ status: experimental
 task: sft
 methods:
   - lora
+  - full-parameter
 datasets:
   - YijiaFan/CaPtain-SFT-Data
 precision:

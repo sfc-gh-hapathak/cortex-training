@@ -1,4 +1,4 @@
-"""CaPtain robot-agent SFT on Inkling 2 Small (LoRA, H200) through the shared SFT runner."""
+"""CaPtain robot-agent SFT on Inkling 2 Small (LoRA or full-weight, H200) through the shared SFT runner."""
 
 import logging
 from typing import Any
@@ -24,14 +24,15 @@ class Config:
     connection: str | None = None
     job_id: str | None = None
 
-    # The job comes from model-catalog/models/ (Inkling 2 Small trains with LoRA on H200, in the
-    # standard 65,536-token or the long 262,144-token context); job_config= replaces it with a file.
+    # The job comes from model-catalog/models/ (Inkling 2 Small trains on H200, in the standard 65,536-token or
+    # the long 262,144-token context; lora=False takes the full-weight layout, untested, in which the vision tower
+    # trains too); job_config= replaces it with a file.
     model: str = INKLING_2_SMALL
     context: str = "standard"
     hardware: str = "h200"
     lora: bool = True
     job_config: str | None = None
-    # None takes the catalog's LoRA layout for the context: its lr, train_batch_size and max_seq_len.
+    # None takes the catalog's layout for the context and lora: its lr, train_batch_size and max_seq_len.
     lr: float | None = None
     train_batch_size: int | None = None
     max_seq_len: int | None = None

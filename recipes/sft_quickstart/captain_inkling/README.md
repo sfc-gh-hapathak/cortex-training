@@ -1,6 +1,6 @@
 # CaPtain Robot-Agent SFT on Inkling 2 Small (experimental)
 
-LoRA SFT of Inkling 2 Small (`thinkingmachines/Inkling-2-Small-MXFP8`) on CaPtain's code-as-policy robot-agent
+LoRA (or full-weight) SFT of Inkling 2 Small (`thinkingmachines/Inkling-2-Small-MXFP8`) on CaPtain's code-as-policy robot-agent
 data, on the shared SFT loop in [`runner.py`](../runner.py). The data, its terms and the Qwen3.5-4B version of
 this example are described in [`../captain/README.md`](../captain/README.md); this page covers what differs for
 Inkling.
@@ -17,16 +17,30 @@ Inkling 2 Small's chat template and token ids), but no run on the service has be
 | Supervised tokens | `<\|im_start\|>assistant\n` to `<\|im_end\|>` | Each assistant turn from its role token `<\|message_model\|>` through `<\|content_model_end_sampling\|>` |
 | Turns and weights | FORMAT.md | The same rules: `meta.supervise_turns`, else the last turn when `meta.turn_index` is set, else every turn; `meta.loss_weight`, else `qa_loss_weight` for `qapack`, `auxqa` and `general` rows, else 1.0 |
 | Thinking | Qwen's `<think>` block | `reasoning_content` is the thinking segment; the template's thinking effort is `reasoning_effort=` (`none` by default), the same for every row |
-| Job | Full finetune, 8 H200, CaPtain's lr and batch, `fp32_parity` off | The catalog's LoRA layout on H200 for `context=` (a comment-only `overrides.json`) |
+| Job | Full finetune, 8 H200, CaPtain's lr and batch, `fp32_parity` off | The catalog's LoRA layout on H200 for `context=` (a comment-only `overrides.json`); `lora=false` its full-weight layout |
 
-Inkling 2 Small trains with LoRA on H200 only. Its two catalog layouts:
+Inkling 2 Small trains on H200 only. Its catalog layouts:
 
-| `context=` | `max_seq_len` | Rows a step | lr | GPUs, `sp_size` |
-|---|---|---|---|---|
-| `standard` (default) | 65,536 | 4 | 1e-4 | 32, 8 |
-| `long` | 262,144 | 4 | 1e-4 | 32, 8 |
+| `context=` | `lora=` | `max_seq_len` | Rows a step | lr | GPUs, `sp_size` |
+|---|---|---|---|---|---|
+| `standard` (default) | `true` (default) | 65,536 | 4 | 1e-4 | 32, 8 |
+| `long` | `true` | 262,144 | 4 | 1e-4 | 32, 8 |
+| `standard` | `false` | 65,536 | 4 | 2e-5 | 32, 8 |
+| `long` | `false` | 262,144 | 2 | 2e-5 | 32, 16 |
 
 `lr=`, `train_batch_size=` and `max_seq_len=` override the catalog's values.
+
+### Full-weight (`lora=false`, untested on GPUs)
+
+`lora=false` takes the catalog's `h200-training-full.json` for `context=`: 32 H200s with EP32, SP8 and 4 rows a step
+(`standard`) or SP16, 2 rows a step and activation checkpoints offloaded to CPU (`long`), the optimizer offloaded to
+CPU with bf16 master weights, gradients and Adam states. The learning rate is that file's 2e-5 (the catalog gives one,
+so the 1e-5 fallback for a file without one does not apply); `lr=` overrides it. Every weight trains, the vision tower
+included (the LoRA layout leaves it frozen). The job is a training job alone: no sampler runs and no weights are synced
+during training; sample a saved checkpoint afterwards as the run's log shows. Each 8-GPU node needs about 1.2 TB of
+host RAM for the offloaded optimizer; see the Inkling 2 Small note in
+[model compatibility](../../../docs/reference/model-compatibility.md#model-notes). Neither file has had a live run.
+With `long`, a step-order file from `mix_order.py` with `--world 2` matches its two rows a step.
 
 ## Refused rows
 

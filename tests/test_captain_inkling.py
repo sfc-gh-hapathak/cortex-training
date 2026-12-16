@@ -449,6 +449,57 @@ class TestJob:
         assert task.max_tokens_per_mb == inkling_task.DEFAULT_MAX_TOKENS_PER_MB == 10240
         assert task.tokenizer_path == "thinkingmachines/Inkling-2-Small-MXFP8"
 
+    @pytest.mark.parametrize(
+        ("context", "max_seq_len", "sp_size", "batch", "offload"),
+        [("standard", 65536, 8, 4, False), ("long", 262144, 16, 2, True)],
+    )
+    def test_a_full_weight_job_is_the_catalogs_full_layout(self, context, max_seq_len, sp_size, batch, offload):
+        config = inkling_train.Config(context=context, lora=False, data="rows.jsonl")
+        body = job_body(config)
+        # A training job alone: no sampler, so nothing to sync weights to during training.
+        assert [sub["job_type"] for sub in body["sub_job_configs"]] == ["training"]
+        training = body["sub_job_configs"][0]["training_config"]
+        ds = training["ds_config"]
+        assert body["hardware"] == "H200"
+        assert "peft_config" not in training
+        assert (training["max_seq_len"], training["n_gpus"], training["ep_size"], training["sp_size"]) == (
+            max_seq_len,
+            32,
+            32,
+            sp_size,
+        )
+        assert (training["train_batch_size"], ds["train_batch_size"], ds["train_micro_batch_size_per_gpu"]) == (
+            batch,
+            batch,
+            1,
+        )
+        # The full-weight file's own rate.
+        assert training["optimizer"]["lr"] == 2e-5
+        assert ds["zero_optimization"]["offload_optimizer"]["device"] == "cpu"
+        assert ds["bf16"] == {"enabled": True, "bf16_master_weights_and_grads": True, "bf16_optimizer_states": True}
+        assert "data_types" not in ds
+        assert training["model_options"]["checkpointing"]["offload"] is offload
+        assert training["attn_implementation"] == "flex_attention"
+        task = inkling_train.make_task(config)
+        assert (task.sp_size, task.dp_size) == (sp_size, 32 // sp_size)
+        # Neither full-weight file has an mb_spec either: the job's default micro-batch budget.
+        assert "mb_spec" not in training
+        assert task.max_tokens_per_mb == inkling_task.DEFAULT_MAX_TOKENS_PER_MB
+
+    def test_an_lr_overrides_the_full_weight_files(self):
+        config = inkling_train.Config(lora=False, lr=1e-5, data="rows.jsonl")
+        assert inkling_train.training_config(config)["optimizer"]["lr"] == 1e-5
+
+    @pytest.mark.parametrize("context", ["standard", "long"])
+    def test_a_lora_job_keeps_the_lora_layout(self, context):
+        training = inkling_train.training_config(inkling_train.Config(context=context, data="rows.jsonl"))
+        ds = training["ds_config"]
+        assert training["peft_config"]["r"] == 16
+        assert (training["sp_size"], training["train_batch_size"], training["optimizer"]["lr"]) == (8, 4, 1e-4)
+        assert ds["zero_optimization"]["stage"] == 2 and "offload_optimizer" not in ds["zero_optimization"]
+        assert ds["bf16"] == {"enabled": True}
+        assert ds["data_types"] == {"grad_accum_dtype": "fp32"}
+
     def test_the_task_takes_the_jobs_max_tokens_per_mb(self, monkeypatch):
         config = inkling_train.Config(data="rows.jsonl")
         training = {"sp_size": 4, "n_gpus": 8, "mb_spec": {"max_tokens_per_mb": 16384}}
