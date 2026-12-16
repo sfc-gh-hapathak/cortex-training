@@ -1,0 +1,14 @@
+id: captain-inkling-robot-agent-sft
+title: CaPtain robot-agent multimodal SFT on Inkling 2 Small
+status: experimental
+task: sft
+methods:
+  - lora
+datasets:
+  - YijiaFan/CaPtain-SFT-Data
+precision:
+  - bfloat16
+provenance:
+  project: waltstephen/CaPtain
+  recipe: sft/train/train_sft.py
+last_validated: null
