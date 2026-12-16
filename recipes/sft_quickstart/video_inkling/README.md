@@ -95,13 +95,9 @@ frames than sampling takes (32). A step of more rows than a training batch's 1,0
 `num_frames` frames a row (32 rows at 32 frames) is refused before the job. With `preflight=true`, every row the run uses is encoded before the job
 is created, and the run stops listing the refused rows; without it, a refused row stops the run at its step.
 
-The job packs each step's rows into sequence-parallel calls (`sp_size` 8, `dp_size` = `n_gpus // sp_size` = 4, and
-`mb_spec.max_tokens_per_mb`, 10,240 when the job sets none) and, per call, searches window widths and row orders
-that keep every frame's pads in one window. Preflight lays out every step the run makes (its rows in order,
-`train_batch_size` a step) with [`../captain_inkling/`](../captain_inkling/task.py)'s own rule
-(`CaptainInklingTask.step_rows` and `refused_step_calls`, called from there, so a change to it reaches this example)
-and refuses a step whose call no layout fits, naming its rows. Rows are short (about 300 to 1,300 tokens), so the
-example's own rows lay out in both catalog layouts; nothing is added to a row.
+The job packs each step's rows into sequence-parallel calls (`sp_size` 8 and `dp_size` = `n_gpus // sp_size` = 4 in
+the catalog layouts) and lets an Inkling 2 image, here a frame, cross a window boundary, so no step is refused for
+where its frames fall and nothing is added to a row.
 
 ## Evaluate
 

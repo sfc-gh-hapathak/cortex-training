@@ -50,10 +50,9 @@ class Config:
     tokenizer: str | None = None
     # The chat template's thinking effort, the same for every row.
     reasoning_effort: str = "none"
-    # Encode every row the run uses, and lay out every step as the job packs it (captain_inkling's rule),
-    # before creating the job, so a row or step the job would refuse (a row over max_seq_len, a step's
-    # packed call that no window width and row order keeps every frame whole in, too many frames a step)
-    # fails up front, by name, rather than at its step.
+    # Encode every row the run uses before creating the job, so a row or step the job would refuse (a row over
+    # max_seq_len, too many frames a step) fails up front, by name, rather than at its step. No step is refused
+    # for a frame across sequence-parallel windows: the job lets Inkling 2 images cross them.
     preflight: bool = False
 
     # Passing a tag also turns on the create-job debug options for the run.
