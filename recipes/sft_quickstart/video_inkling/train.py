@@ -31,7 +31,8 @@ class Config:
     lora: bool = True
     job_config: str | None = None
     # None takes the catalog's LoRA layout for the context: its lr, train_batch_size and max_seq_len.
-    # A step takes at most 4 rows (32 frames each at most).
+    # A step takes at most 32 rows at 32 frames a row (task.max_rows_per_step: a training batch's 1,024 media
+    # items over the frames a row); the catalog's layouts take 4.
     lr: float | None = None
     train_batch_size: int | None = None
     max_seq_len: int | None = None
