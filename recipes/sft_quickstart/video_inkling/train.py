@@ -4,8 +4,8 @@ import logging
 from typing import Any
 
 import chz
+from recipes.inkling_image_tag import check_inkling_image_tag
 from recipes.sft_quickstart.captain_inkling.task import DEFAULT_MAX_TOKENS_PER_MB
-from recipes.inkling_image_tag import QWEN_IMAGE_TAG as EXAMPLE_IMAGE_TAG
 from recipes.sft_quickstart.captain_inkling.train import INKLING_2_SMALL
 from recipes.sft_quickstart.runner import job_body
 from recipes.sft_quickstart.runner import train
@@ -55,8 +55,9 @@ class Config:
     # for a frame across sequence-parallel windows: the job lets Inkling 2 images cross them.
     preflight: bool = False
 
-    # Passing a tag also turns on the create-job debug options for the run.
-    debug_image_tag: str | None = EXAMPLE_IMAGE_TAG
+    # The serving image the jobs run on, with Inkling 2 image support; passing a tag also turns on the create-job
+    # debug options for the run. The example names none: main refuses a run without one.
+    debug_image_tag: str | None = None
     enable_thinking: bool = False
     renderer_name: str | None = None
 
@@ -91,6 +92,7 @@ def make_task(config: Config) -> VideoInklingTask:
 
 
 def main(config: Config) -> dict[str, Any]:
+    check_inkling_image_tag(config.model, config.debug_image_tag)
     task = make_task(config)
     training = training_config(config)
     check_batch(int(training["train_batch_size"]), task.num_frames)

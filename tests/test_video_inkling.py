@@ -14,6 +14,7 @@ from __future__ import annotations
 import json
 import math
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 
@@ -24,6 +25,7 @@ import numpy as np  # noqa: E402
 
 from cortex_training import media  # noqa: E402
 from recipes import inkling_chat  # noqa: E402
+from recipes.inkling_image_tag import QWEN_IMAGE_TAG  # noqa: E402
 from recipes.sft_quickstart.captain_inkling import task as captain  # noqa: E402
 from recipes.sft_quickstart.runner import collate_sequences  # noqa: E402
 from recipes.sft_quickstart.runner import job_body  # noqa: E402
@@ -35,6 +37,9 @@ from recipes.sft_quickstart.video_inkling.task import VideoInklingTask  # noqa: 
 from recipes.sft_quickstart.video_inkling.task import check_batch  # noqa: E402
 from recipes.sft_quickstart.video_inkling.task import row_messages  # noqa: E402
 from tests.inkling_tokenizer import INKLING_TEMPLATE  # noqa: E402
+
+# A stand-in for an image with Inkling 2 image support: the example names none.
+INKLING_IMAGE_TAG = "release_inkling"
 
 FIXTURES = Path(__file__).resolve().parent / "fixtures"
 TOKENIZER = FIXTURES / "inkling-2-small-tokenizer"
@@ -392,7 +397,9 @@ class TestRefusals:
         with pytest.raises(ValueError, match="at most 32 rows a step"):
             check_batch(33, num_frames=-1)
         with pytest.raises(ValueError, match="at most 32 rows"):
-            video_train.main(video_train.Config(train_batch_size=64, tokenizer=str(TOKENIZER)))
+            video_train.main(
+                video_train.Config(train_batch_size=64, tokenizer=str(TOKENIZER), debug_image_tag=INKLING_IMAGE_TAG)
+            )
 
 
 # ─── Job ──────────────────────────────────────────────────────────────────────
@@ -418,6 +425,22 @@ class TestJob:
         assert training["sp_size"] == 8
         task = video_train.make_task(config)
         assert task.sp_size == 8 and task.data is None
+
+    @pytest.mark.parametrize("tag", ["default", None, "", QWEN_IMAGE_TAG])
+    def test_a_run_without_an_inkling_image_tag_is_refused_before_any_job(self, monkeypatch, tag):
+        monkeypatch.setattr(video_train, "make_task", lambda config: pytest.fail("built the task"))
+        monkeypatch.setattr(video_train, "train", lambda config, task: pytest.fail("created a job"))
+        settings = {} if tag == "default" else {"debug_image_tag": tag}
+        with pytest.raises(ValueError, match="debug_image_tag="):
+            video_train.main(video_train.Config(**settings))
+
+    def test_a_run_with_an_image_tag_goes_ahead(self, monkeypatch):
+        seen = []
+        monkeypatch.setattr(video_train, "make_task", lambda config: SimpleNamespace(num_frames=32))
+        monkeypatch.setattr(video_train, "train", lambda config, task: seen.append(config))
+        video_train.main(video_train.Config(debug_image_tag=INKLING_IMAGE_TAG))
+        [config] = seen
+        assert config.debug_image_tag == INKLING_IMAGE_TAG
 
     def test_an_unknown_context_is_refused(self):
         with pytest.raises(ValueError, match="context must be one of"):

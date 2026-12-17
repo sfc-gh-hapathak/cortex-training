@@ -71,10 +71,12 @@ Inkling 2 Small trains with LoRA on H200 only. Its two catalog layouts:
 | `long` | 262,144 | 4 | 1e-4 | 32, 8 |
 
 ```bash
-python -m recipes.sft_quickstart.video_inkling.train preflight=true
+# IMAGE_TAG: a serving image with Inkling 2 image support (debug_image_tag= below)
+python -m recipes.sft_quickstart.video_inkling.train debug_image_tag=$IMAGE_TAG preflight=true
 
 # From the JSONL files
-python -m recipes.sft_quickstart.video_inkling.train data=data/train.jsonl image_root=data preflight=true
+python -m recipes.sft_quickstart.video_inkling.train data=data/train.jsonl image_root=data \
+  debug_image_tag=$IMAGE_TAG preflight=true
 ```
 
 | Argument | Default | Meaning |
@@ -87,6 +89,7 @@ python -m recipes.sft_quickstart.video_inkling.train data=data/train.jsonl image
 | `reasoning_effort=` | `none` | The chat template's thinking effort for every row (use the same when evaluating) |
 | `tokenizer=` | `model` | Inkling 2's tokenizer and chat template (model id or directory) |
 | `preflight=` | `false` | Check every row the run uses before creating the job, as below |
+| `debug_image_tag=` | required, none | The serving image the jobs run on, with Inkling 2 image support; a run without one, or on the Qwen examples' image (which refuses Inkling 2 image chunks), is refused before any job |
 
 ## Refused rows and steps
 
