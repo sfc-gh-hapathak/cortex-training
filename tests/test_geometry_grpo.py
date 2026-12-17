@@ -342,6 +342,8 @@ def test_an_inkling_lora_job_keeps_its_lora_layout(catalog_job, context):
     assert ds["bf16"] == {"enabled": True}
     assert ds["data_types"] == {"grad_accum_dtype": "fp32"}
     assert training["model_options"]["checkpointing"]["offload"] == (context == "long")
+    assert training["peft_config"]["target_modules"] == ["wq_du", "wv_dv"]
+    assert not training["peft_config"].get("target_parameters")
 
 
 @pytest.mark.parametrize(("context", "sp_size", "batch", "offload"), [("standard", 8, 4, False), ("long", 16, 2, True)])
