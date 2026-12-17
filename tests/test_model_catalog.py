@@ -728,13 +728,17 @@ def test_copied_catalog_is_valid(catalog):
     assert validate_catalog(catalog)["models"] == 24
 
 
-def test_a_known_refused_expert_lora_file_the_client_accepts_is_an_error(catalog):
-    path = catalog / "inkling-2-small-mxfp8" / "standard" / "h200-inference-lora.json"
+@pytest.mark.parametrize("context", ["standard", "long"])
+@pytest.mark.parametrize("kind", ["inference", "training"])
+def test_an_inkling_lora_file_with_expert_targets_is_an_error(catalog, context, kind):
+    path = catalog / "inkling-2-small-mxfp8" / context / f"h200-{kind}-lora.json"
     body = json.loads(path.read_text())
-    del body["sub_job_configs"][0]["inference_config"]["peft_config"]["target_parameters"]
+    config_key = "training_config" if kind == "training" else "inference_config"
+    peft = body["sub_job_configs"][0][config_key]["peft_config"]
+    peft["target_parameters"] = ["experts.w1", "experts.w2", "experts.w3"]
     path.write_text(json.dumps(body, indent=2) + "\n")
 
-    _invalid(catalog, r"standard/h200-inference-lora\.json: is in KNOWN_REFUSED_EXPERT_LORA but the client accepts it")
+    _invalid(catalog, rf"{context}/h200-{kind}-lora\.json: .*MXFP8.*BF16-served experts")
 
 
 def test_distillation_jobs_build_with_make_distillation_config(catalog):

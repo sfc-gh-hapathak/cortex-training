@@ -77,9 +77,12 @@ prompts with its own tokenizer.
 
 - **Inkling 2 Small:** LoRA training uses the `arctic` provider and
   FlexAttention on 32 H200s across four nodes (EP32/SP8, ZeRO-2), with
-  rank-16 adapters on the attention `wq_du`/`wv_dv` projections and the routed
-  experts (`experts.w1`/`w2`/`w3`). Expert parallelism uses UCCL with a
-  2,048-token MoE chunk, and the LM head is chunked at 2,048 tokens with
+  rank-16 adapters on the attention `wq_du`/`wv_dv` projections only. LoRA
+  goes on the routed experts only when the sampler serves them in BF16; on
+  today's samplers the experts are served in 8 bits and take no LoRA, so the
+  client refuses an expert target such as `experts.w1` (see the
+  [REST API](rest-api.md#optimizer-canonicalization)). Expert parallelism uses
+  UCCL with a 2,048-token MoE chunk, and the LM head is chunked at 2,048 tokens with
   `prime_rl.fused_cross_entropy=false`. The `long` tier offloads activations to
   CPU. Sampling serves the MXFP8 checkpoint with TP8 on eight H200s and the
   `inkling` tokenizer, reasoning and tool-call parsers; LoRA sampling runs

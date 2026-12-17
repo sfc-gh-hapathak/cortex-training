@@ -104,13 +104,38 @@ def test_qwen_lora_config_is_unchanged():
     assert body[0]["inference_config"]["peft_config"] == peft
 
 
-@pytest.mark.parametrize(
-    "path",
-    sorted(INKLING_DIR.glob("*/*-lora.json")),
-    ids=lambda path: f"{path.parent.name}/{path.name}",
-)
-def test_catalog_inkling_lora_files_are_refused(path):
-    # Flips when the catalog's Inkling 2 LoRA files drop their expert target_parameters.
-    body = json.loads(path.read_text())
-    with pytest.raises(ValueError, match=r"MXFP8.*BF16-served experts"):
-        _validate_raw_sub_job_configs(body["sub_job_configs"])
+INKLING_LORA_FILES = [
+    INKLING_DIR / context / f"h200-{kind}-lora.json"
+    for context in ("standard", "long")
+    for kind in ("training", "inference")
+]
+
+
+def _catalog_peft_configs(path):
+    for sub_job in json.loads(path.read_text())["sub_job_configs"]:
+        config = sub_job.get("training_config") or sub_job.get("inference_config") or {}
+        if "peft_config" in config:
+            yield sub_job["model_name"], config["peft_config"]
+
+
+@pytest.mark.parametrize("path", INKLING_LORA_FILES, ids=lambda path: f"{path.parent.name}/{path.name}")
+def test_catalog_inkling_lora_files_are_attention_only_and_accepted(path):
+    # The MXFP8 sampler can't apply LoRA to its 8-bit experts, so these files keep only the attention targets.
+    for _, peft in _catalog_peft_configs(path):
+        assert client_peft.lora_expert_targets(peft) == []
+        assert peft["target_modules"] == ["wq_du", "wv_dv"]
+        assert (peft["r"], peft["lora_alpha"]) == (16, 32)
+    _validate_raw_sub_job_configs(json.loads(path.read_text())["sub_job_configs"])
+
+
+def test_no_catalog_lora_file_targets_8bit_served_experts():
+    # Keyed on served_expert_precision, not on the model family: an entry whose sampler serves its experts in
+    # BF16 may list expert targets.
+    checked = set()
+    for path in sorted((REPO_ROOT / "model-catalog" / "models").glob("*/*/*-lora.json")):
+        for model_name, peft in _catalog_peft_configs(path):
+            precision = client_peft.served_expert_precision(model_name)
+            if precision is not None:
+                checked.add(path)
+                assert client_peft.lora_expert_targets(peft) == [], f"{path} puts LoRA on {precision} experts"
+    assert set(INKLING_LORA_FILES) <= checked
