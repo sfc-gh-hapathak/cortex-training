@@ -263,13 +263,13 @@ def test_the_vendored_inkling_tokenizer_has_the_ids_the_task_reads():
 
 
 def test_an_inkling_prompt_is_its_template_with_the_diagram_as_one_image_chunk(inkling_tokenizer):
-    png = _png(100, 81)  # ceil(81/40) * ceil(100/40) = 3 * 3 tiles
+    png = _png(100, 81)  # ceil(81/40) * ceil(100/40) = 3 * 3 tiles, after the marker
     problem = geometry.GeometryProblem(png, "png", "Find x.", "48")
 
     prompt = _inkling_task(inkling_tokenizer).build_prompt(problem, renderer=None)
 
     before, image, after = prompt.model_input.chunks
-    assert (image.data, image.format, image.expected_tokens) == (png, "png", 9)
+    assert (image.data, image.format, image.expected_tokens) == (png, "png", 10)
     assert (prompt.kind, prompt.token_id, prompt.media) == ("image", 200054, None)
     decode = inkling_tokenizer.decode
     assert decode(list(before.tokens)) == (
@@ -301,7 +301,19 @@ def test_an_inkling_diagram_in_jpeg_goes_as_png():
 
     (_, image, _) = _inkling_task(vendored_inkling_tokenizer()).build_prompt(problem, renderer=None).model_input.chunks
 
-    assert (image.format, image.data[:4], image.expected_tokens) == ("png", b"\x89PNG", 2)
+    assert (image.format, image.data[:4], image.expected_tokens) == ("png", b"\x89PNG", 3)
+
+
+def test_an_inkling_prompts_length_is_its_expanded_id_count(inkling_tokenizer):
+    png = _png(100, 81)
+    problem = geometry.GeometryProblem(png, "png", "Find x.", "48")
+
+    model_input = _inkling_task(inkling_tokenizer).build_prompt(problem, renderer=None).model_input
+
+    before, _, after = model_input.chunks
+    # The sampler's ids: the text before, the marker, one pad per tile, then the text after.
+    expanded = [*before.tokens, inkling_chat.IMAGE_MARKER_ID, *[inkling_chat.IMAGE_PAD_ID] * 9, *after.tokens]
+    assert model_input.length == len(expanded)
 
 
 def test_inkling_refuses_client_preprocessing():

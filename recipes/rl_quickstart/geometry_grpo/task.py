@@ -334,7 +334,8 @@ class GeometryTask:
         return ModelInput(
             chunks=(
                 EncodedTextChunk(tokens=tuple(ids[:marker])),
-                ImageChunk(data=png, format="png", expected_tokens=inkling_chat.tiles(png)),
+                # The chunk stands for the marker and its pads, as the sampler expands it.
+                ImageChunk(data=png, format="png", expected_tokens=1 + inkling_chat.tiles(png)),
                 EncodedTextChunk(tokens=tuple(ids[after:])),
             )
         )
