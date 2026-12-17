@@ -26,6 +26,7 @@ for _module in ("chz", "datasets", "jinja2", "PIL", "transformers"):
 import torch  # noqa: E402
 
 from recipes import inkling_chat  # noqa: E402
+from recipes.inkling_image_tag import QWEN_IMAGE_TAG  # noqa: E402
 from recipes.sft_quickstart.captain_inkling import task as inkling_task  # noqa: E402
 from recipes.sft_quickstart.captain_inkling import train as inkling_train  # noqa: E402
 from recipes.sft_quickstart.captain_inkling.task import CaptainInklingTask  # noqa: E402
@@ -34,6 +35,9 @@ from recipes.sft_quickstart.runner import CausalCrossEntropy  # noqa: E402
 from recipes.sft_quickstart.runner import collate_sequences  # noqa: E402
 from recipes.sft_quickstart.runner import job_body  # noqa: E402
 from tests.inkling_tokenizer import INKLING_TEMPLATE  # noqa: E402
+
+# A stand-in for an image with Inkling 2 image support: the example names none.
+INKLING_IMAGE_TAG = "release_inkling"
 
 FIXTURES = Path(__file__).resolve().parent / "fixtures"
 TOKENIZER = FIXTURES / "inkling-2-small-tokenizer"
@@ -525,12 +529,29 @@ class TestJob:
         config = inkling_train.Config()
         assert config.lora and config.loss_tokens_per_step is None and config.captain_repo is None
 
+    @pytest.mark.parametrize("tag", ["default", None, "", QWEN_IMAGE_TAG])
+    def test_a_run_without_an_inkling_image_tag_is_refused_before_any_job(self, monkeypatch, tag):
+        monkeypatch.setattr(inkling_train, "make_task", lambda config: pytest.fail("built the task"))
+        monkeypatch.setattr(inkling_train, "train", lambda config, task: pytest.fail("created a job"))
+        settings = {} if tag == "default" else {"debug_image_tag": tag}
+        with pytest.raises(ValueError, match="debug_image_tag="):
+            inkling_train.main(inkling_train.Config(data="rows.jsonl", **settings))
+
+    def test_a_run_with_an_image_tag_goes_ahead(self, monkeypatch):
+        seen = []
+        monkeypatch.setattr(inkling_train, "train", lambda config, task: seen.append(config))
+        inkling_train.main(inkling_train.Config(data="rows.jsonl", debug_image_tag=INKLING_IMAGE_TAG))
+        [config] = seen
+        assert config.debug_image_tag == INKLING_IMAGE_TAG
+
     def test_preflight_refuses_before_any_job(self, tmp_path, tokenizer, monkeypatch):
         data = tmp_path / "rows.jsonl"
         data.write_text(json.dumps(_qa_row()) + "\n")
         monkeypatch.setattr(inkling_task.CaptainInklingTask, "tokenizer", lambda self: tokenizer)
         monkeypatch.setattr(inkling_train, "train", lambda config, task: pytest.fail("a job was started"))
-        config = inkling_train.Config(data=str(data), preflight=True, max_seq_len=20)
+        config = inkling_train.Config(
+            data=str(data), preflight=True, max_seq_len=20, debug_image_tag=INKLING_IMAGE_TAG
+        )
         with pytest.raises(RowRefused, match="qa#0: encodes to"):
             inkling_train.main(config)
 
@@ -538,7 +559,13 @@ class TestJob:
         seen = {}
         monkeypatch.setattr(inkling_train, "train", lambda config, task: seen.setdefault("task", task))
         task = inkling_train.main(
-            inkling_train.Config(data="rows.jsonl", image_root="root", qa_loss_weight=0.3, context="long")
+            inkling_train.Config(
+                data="rows.jsonl",
+                image_root="root",
+                qa_loss_weight=0.3,
+                context="long",
+                debug_image_tag=INKLING_IMAGE_TAG,
+            )
         )
         assert seen["task"] is task
         assert (task.data, task.image_root, task.qa_loss_weight, task.sp_size) == ("rows.jsonl", "root", 0.3, 8)

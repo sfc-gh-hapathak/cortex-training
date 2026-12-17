@@ -1,7 +1,9 @@
 """Geometry3K entrypoint for the shared GRPO runner (experimental; needs a server with media turned on)."""
 
 import chz
-from recipes.rl_quickstart.geometry_grpo.task import GeometryTask, is_inkling
+from recipes.inkling_image_tag import QWEN_IMAGE_TAG
+from recipes.inkling_image_tag import check_inkling_image_tag
+from recipes.rl_quickstart.geometry_grpo.task import GeometryTask
 from recipes.rl_quickstart.runner import train
 
 QWEN3_8_27B = "Qwen/Qwen3.8-27B"
@@ -18,7 +20,7 @@ EXAMPLE_RENDERER = "qwen3_5_disable_thinking"
 # A serving image with the media support these models need (Arctic Platform's Qwen3.5 vision-language loading, a
 # vision tower whose attention stays local under sequence parallelism, and one that attends with SDPA under
 # FlashAttention 4), which the deployed image does not have yet.
-EXAMPLE_IMAGE_TAG = "release_20261211_103616_632bd207193"
+EXAMPLE_IMAGE_TAG = QWEN_IMAGE_TAG
 
 
 @chz.chz
@@ -95,26 +97,8 @@ def full_weight_sync_format(config: Config) -> Config:
     return chz.replace(config, weight_sync_format=INKLING_FULL_WEIGHT_SYNC_FORMAT)
 
 
-def inkling_image_tag(config: Config) -> None:
-    """Refuse an Inkling 2 run that names no image of its own: on ``EXAMPLE_IMAGE_TAG``, whose server refuses
-    Inkling 2 image chunks, or on no tag at all."""
-    if not is_inkling(config.model):
-        return
-    if config.debug_image_tag == EXAMPLE_IMAGE_TAG:
-        raise ValueError(
-            f"{config.model} needs a serving image with Inkling 2 image support: the example's default "
-            f"{EXAMPLE_IMAGE_TAG} (EXAMPLE_IMAGE_TAG) is for the Qwen models and refuses Inkling 2 image chunks. "
-            "Pass debug_image_tag=<image tag> to name one."
-        )
-    if not config.debug_image_tag:
-        raise ValueError(
-            f"{config.model} needs a serving image with Inkling 2 image support, and no image tag is given. "
-            "Pass debug_image_tag=<image tag> to name one."
-        )
-
-
 def main(config: Config) -> None:
-    inkling_image_tag(config)
+    check_inkling_image_tag(config.model, config.debug_image_tag)
     config = full_weight_sync_format(config)
     if config.model in EXAMPLE_MODELS:
         config = chz.replace(config, renderer_name=config.renderer_name or EXAMPLE_RENDERER)

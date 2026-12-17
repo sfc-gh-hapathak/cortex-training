@@ -61,12 +61,13 @@ Set up the data as in [`../captain/README.md`](../captain/README.md#setup) (a st
 with `--world 4` matches four rows a step). A CaPtain checkout is only needed for its text-hint mask.
 
 ```bash
+# IMAGE_TAG: a serving image with Inkling 2 image support (debug_image_tag= below)
 python -m recipes.sft_quickstart.captain_inkling.train \
-  data=sft_mix4.jsonl image_root=CaPtain-SFT-Data preflight=true
+  data=sft_mix4.jsonl image_root=CaPtain-SFT-Data debug_image_tag=$IMAGE_TAG preflight=true
 
 # The long context
 python -m recipes.sft_quickstart.captain_inkling.train \
-  data=sft_mix4.jsonl image_root=CaPtain-SFT-Data context=long
+  data=sft_mix4.jsonl image_root=CaPtain-SFT-Data debug_image_tag=$IMAGE_TAG context=long
 ```
 
 For a smoke run, add `max_steps=5`.
@@ -87,7 +88,7 @@ For a smoke run, add `max_steps=5`.
 | `tokenizer=` | `model` | Inkling 2's tokenizer and chat template (model id or directory) |
 | `preflight=` | `false` | Check every row and step the run uses before creating the job, as above |
 | `eval_every=`, `log_path=` | 0, `/tmp/cortex-training-recipes/captain-inkling-sft` | As in the other SFT examples |
-| `debug_image_tag=` | `EXAMPLE_IMAGE_TAG` | The serving image the jobs run on (the Geometry3K example's image, with media in training batches) |
+| `debug_image_tag=` | required, none | The serving image the jobs run on, with Inkling 2 image support; a run without one, or on the Qwen examples' image (which refuses Inkling 2 image chunks), is refused before any job |
 
 ## Untested
 

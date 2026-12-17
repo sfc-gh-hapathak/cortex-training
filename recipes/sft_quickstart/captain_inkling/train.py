@@ -4,6 +4,7 @@ import logging
 from typing import Any
 
 import chz
+from recipes.inkling_image_tag import check_inkling_image_tag
 from recipes.sft_quickstart.captain_inkling.task import CaptainInklingTask
 from recipes.sft_quickstart.captain_inkling.task import DEFAULT_MAX_TOKENS_PER_MB
 from recipes.sft_quickstart.runner import job_body
@@ -11,9 +12,6 @@ from recipes.sft_quickstart.runner import train
 
 INKLING_2_SMALL = "thinkingmachines/Inkling-2-Small-MXFP8"
 CONTEXTS = ("standard", "long")
-# A serving image with media in training batches, which the deployed image does not have yet (the Geometry3K
-# example's image). Back to None once the deployed image has it.
-EXAMPLE_IMAGE_TAG = "release_20261211_103616_632bd207193"
 
 
 @chz.chz
@@ -64,8 +62,9 @@ class Config:
     # job lets Inkling 2 images cross them.
     preflight: bool = False
 
-    # Passing a tag also turns on the create-job debug options for the run.
-    debug_image_tag: str | None = EXAMPLE_IMAGE_TAG
+    # The serving image the jobs run on, with Inkling 2 image support; passing a tag also turns on the create-job
+    # debug options for the run. The example names none: main refuses a run without one.
+    debug_image_tag: str | None = None
     enable_thinking: bool = False
     renderer_name: str | None = None
 
@@ -104,6 +103,7 @@ def make_task(config: Config) -> CaptainInklingTask:
 
 
 def main(config: Config) -> dict[str, Any]:
+    check_inkling_image_tag(config.model, config.debug_image_tag)
     if not config.data:
         raise SystemExit("data= is required; see recipes/sft_quickstart/captain_inkling/README.md")
     task = make_task(config)
