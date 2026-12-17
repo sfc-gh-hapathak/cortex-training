@@ -728,6 +728,15 @@ def test_copied_catalog_is_valid(catalog):
     assert validate_catalog(catalog)["models"] == 24
 
 
+def test_a_known_refused_expert_lora_file_the_client_accepts_is_an_error(catalog):
+    path = catalog / "inkling-2-small-mxfp8" / "standard" / "h200-inference-lora.json"
+    body = json.loads(path.read_text())
+    del body["sub_job_configs"][0]["inference_config"]["peft_config"]["target_parameters"]
+    path.write_text(json.dumps(body, indent=2) + "\n")
+
+    _invalid(catalog, r"standard/h200-inference-lora\.json: is in KNOWN_REFUSED_EXPERT_LORA but the client accepts it")
+
+
 def test_distillation_jobs_build_with_make_distillation_config(catalog):
     assert validate_catalog(catalog)["distillation"] == 1
 

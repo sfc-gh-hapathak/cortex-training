@@ -47,6 +47,15 @@ REQUIRED_MODEL_KEYS = {"model_id", "license", "architecture", "last_validated"}
 ARCHITECTURES = ("dense", "moe")
 MOE_KEYS = ("num_moe_layers", "topk", "num_experts")
 JOB_KEYS = {"hardware", "sub_job_configs"}
+# LoRA files the client refuses because they put LoRA on experts that the sampler serves in 8 bits (it can't
+# apply it). They stay listed until their expert target_parameters are dropped; a listed file the client
+# accepts is an error, so the list can't outlive that change.
+KNOWN_REFUSED_EXPERT_LORA = frozenset(
+    f"inkling-2-small-mxfp8/{context}/h200-{kind}-lora.json"
+    for context in ("standard", "long")
+    for kind in ("inference", "training")
+)
+EXPERT_LORA_REFUSAL = "Expert LoRA needs BF16-served experts"
 # SubJobConfig fields, REST API section 8.1.
 SUB_JOB_KEYS = {
     "job_type",
@@ -310,6 +319,15 @@ def _parallel_errors(config: dict[str, Any]) -> list[str]:
     return errors
 
 
+def _catalog_key(catalog_file: CatalogFile) -> str:
+    return "/".join(catalog_file.path.parts[-3:])
+
+
+def _without_expert_lora_refusal(errors: list[str]) -> tuple[list[str], bool]:
+    kept = [error for error in errors if EXPERT_LORA_REFUSAL not in error]
+    return kept, len(kept) < len(errors)
+
+
 def _file_errors(catalog_file: CatalogFile, model_id: str | None) -> tuple[list[str], list[int]]:
     utils = examples_utils()
     try:
@@ -317,6 +335,10 @@ def _file_errors(catalog_file: CatalogFile, model_id: str | None) -> tuple[list[
     except CatalogValidationError as exc:
         return [str(exc)], []
     errors = job_errors(body)
+    if _catalog_key(catalog_file) in KNOWN_REFUSED_EXPERT_LORA:
+        errors, refused = _without_expert_lora_refusal(errors)
+        if not refused:
+            errors.append("is in KNOWN_REFUSED_EXPERT_LORA but the client accepts it; remove it from that list")
     expected_hardware = catalog_file.hardware.upper()
     if body.get("hardware") != expected_hardware:
         errors.append(
@@ -419,7 +441,14 @@ def _rl_errors(model_id: str, files: list[CatalogFile], catalog_dir: Path) -> tu
         except (FileNotFoundError, ImportError, TypeError, ValueError) as exc:
             errors.append(f"{label} fails: {exc}")
             continue
-        errors.extend(f"{label} builds an invalid job: {error}" for error in job_errors(body))
+        rl_job_errors = job_errors(body)
+        if any(
+            _catalog_key(catalog_file) in KNOWN_REFUSED_EXPERT_LORA
+            for catalog_file in files
+            if (catalog_file.context, catalog_file.hardware, catalog_file.mode) == (context, hardware, mode)
+        ):
+            rl_job_errors, _ = _without_expert_lora_refusal(rl_job_errors)
+        errors.extend(f"{label} builds an invalid job: {error}" for error in rl_job_errors)
     return errors, len(combinations)
 
 

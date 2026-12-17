@@ -2306,6 +2306,14 @@ training, typed sampling ([section 8.3](#83-inferenceconfig)), and the raw
 every other key in `extra_training` / `extra_sampling` remains open
 passthrough.
 
+A model whose sampler serves its MoE experts in 8 bits (MXFP8 or NVFP4), such as
+`thinkingmachines/Inkling-2-Small-MXFP8`, can't apply LoRA to those experts. On
+all three paths, a `peft_config` for such a model that targets the experts (a
+`target_parameters` or `target_modules` entry such as `experts.w1`) is rejected
+before the job is created, and the error names the model, the expert precision,
+and the expert targets. Expert LoRA needs BF16-served experts; attention-only
+targets (`target_modules`) are accepted. The service applies the same check.
+
 The current client also rejects an effective PrimeRL config that combines an
 enabled/default `fused_cross_entropy` with `fp32_lm_head=True` or an integer
 `fused_lm_head_token_chunk_size`. This check runs on the typed
