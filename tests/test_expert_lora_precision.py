@@ -59,10 +59,9 @@ def _raw(model_name, peft_config, job_type="sampling"):
 
 
 @pytest.mark.parametrize(("model_name", "precision"), [(INKLING, "MXFP8"), (INKLING_NVFP4, "NVFP4")])
-@pytest.mark.parametrize("build", [_sampling, _training])
-def test_typed_sub_job_refuses_8bit_expert_lora(build, model_name, precision):
+def test_typed_sampling_sub_job_refuses_8bit_expert_lora(model_name, precision):
     with pytest.raises(ValidationError) as exc:
-        build(model_name, EXPERT_LORA)
+        _sampling(model_name, EXPERT_LORA)
     message = str(exc.value)
     assert model_name in message
     assert precision in message
@@ -72,10 +71,28 @@ def test_typed_sub_job_refuses_8bit_expert_lora(build, model_name, precision):
 
 
 @pytest.mark.parametrize(("model_name", "precision"), [(INKLING, "MXFP8"), (INKLING_NVFP4, "NVFP4")])
-@pytest.mark.parametrize("job_type", ["sampling", "training"])
-def test_raw_body_refuses_8bit_expert_lora(job_type, model_name, precision):
+def test_raw_sampling_body_refuses_8bit_expert_lora(model_name, precision):
     with pytest.raises(ValueError, match=rf"{model_name}.*{precision}.*BF16-served experts"):
-        _validate_raw_sub_job_configs(_raw(model_name, EXPERT_LORA, job_type))
+        _validate_raw_sub_job_configs(_raw(model_name, EXPERT_LORA, "sampling"))
+
+
+@pytest.mark.parametrize("model_name", [INKLING, INKLING_NVFP4])
+def test_a_training_only_job_with_expert_lora_validates(model_name):
+    # Only a sampler applies the adapter; the service's served-model check decides for the job's sampler.
+    assert _training(model_name, EXPERT_LORA).to_wire()["training_config"]["peft_config"]["target_parameters"] == [
+        "experts.w1",
+        "experts.w2",
+        "experts.w3",
+    ]
+    _validate_raw_sub_job_configs(_raw(model_name, EXPERT_LORA, "training"))
+
+
+def test_an_unlisted_inkling_2_name_is_not_refused_by_the_client():
+    # Not in INKLING2_SERVED_QUANTIZATION: the service, which knows how it serves the model, decides.
+    unlisted = "test/Inkling-2-Small-Unlisted"
+    assert client_peft.served_expert_precision(unlisted) is None
+    _sampling(unlisted, EXPERT_LORA)
+    _validate_raw_sub_job_configs(_raw(unlisted, EXPERT_LORA, "sampling"))
 
 
 @pytest.mark.parametrize("model_name", [INKLING, INKLING_NVFP4])

@@ -1571,13 +1571,13 @@ class SubJobConfig(BaseModel):
         elif self.job_type in (JobType.SAMPLING, JobType.LOG_PROBABILITY):
             if self.sampling is None:
                 raise ValueError(f"{self.job_type.value} sub-job requires a `sampling` block")
-        for name, block in (("training", self.training), ("sampling", self.sampling)):
-            if block is not None:
-                check_expert_lora_servable(
-                    self.model_name,
-                    (block.model_extra or {}).get("peft_config"),
-                    location=f"sub_job.{name}.extra.peft_config",
-                )
+        # Only a sampler applies the adapter, so a training sub-job's peft_config is never refused here.
+        if self.sampling is not None:
+            check_expert_lora_servable(
+                self.model_name,
+                (self.sampling.model_extra or {}).get("peft_config"),
+                location="sub_job.sampling.extra.peft_config",
+            )
         return self
 
     @classmethod
@@ -1803,7 +1803,8 @@ def _validate_raw_sub_job_configs(sub_job_configs: list) -> None:
             continue
         location = f"sub_job_configs[{index}].{config_key}.peft_config"
         job_config["peft_config"] = normalize_lora_peft_config(peft_config, location=location)
-        check_expert_lora_servable(sub_job.get("model_name"), job_config["peft_config"], location=location)
+        if config_key == "inference_config":
+            check_expert_lora_servable(sub_job.get("model_name"), job_config["peft_config"], location=location)
 
 
 # ─── Relaunching a job ───────────────────────────────────────────────────

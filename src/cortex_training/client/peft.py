@@ -162,7 +162,10 @@ def lora_expert_targets(peft_config: dict[str, Any]) -> list[str]:
 
 
 def check_expert_lora_servable(model_name: Any, peft_config: Any, *, location: str = "peft_config") -> None:
-    """Refuse a LoRA on the experts of an Inkling 2 whose sampler serves them in 8 bits."""
+    """Refuse a sampler's LoRA on the experts of an Inkling 2 whose sampler serves them in 8 bits.
+
+    An early refusal for the names in ``INKLING2_SERVED_QUANTIZATION``: the service's check of the model it
+    serves is the authority, so any other name passes here."""
     precision = served_expert_precision(model_name)
     if precision is None or not isinstance(peft_config, dict):
         return
