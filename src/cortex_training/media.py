@@ -120,6 +120,7 @@ def video_as_frames(
     Raises:
         ValueError: The model does not take video as frames, ``num_frames`` is not positive or -1, or the clip
             does not decode.
+        ImportError: OpenCV (``opencv-python-headless``, the ``video`` extra) is not installed.
     """
     if model_type != "inkling2":
         raise ValueError(f"model_type {model_type!r} does not take video as frames; only 'inkling2' does")
