@@ -88,26 +88,35 @@ prompts with its own tokenizer.
   `inkling` tokenizer, reasoning and tool-call parsers; LoRA sampling runs
   with prefix caching off. Router replay is disabled.
 
-  Full-parameter training files (`h200-training-full`, both tiers) are
-  unvalidated (`null` in `model.json`): no live run has used them. They keep
-  the LoRA layout's FlexAttention, MoE backend and LM-head chunking on the same
-  32 H200s (EP32; SP8 with `train_batch_size` 4 for `standard`, SP16 with
+  Full-parameter training files (`h200-training-full`, both tiers) are not
+  yet validated by a live run (`null` in `model.json`). They keep the LoRA
+  layout's FlexAttention, MoE backend and LM-head chunking on the same 32
+  H200s (EP32; SP8 with `train_batch_size` 4 for `standard`, SP16 with
   `train_batch_size` 2 and activation-checkpoint offload for `long`), and
   follow DeepSeek V4.1-Flash's full-parameter file for the optimizer: at EP32
   on 32 GPUs the expert data-parallel size is 1, so ZeRO-2 shards nothing for
   the experts, and the optimizer is offloaded to CPU with bf16 master weights,
-  gradients and Adam states (set in the file's own `bf16` block). Estimates,
-  from the model's configuration (48 MoE layers of 384 experts, hidden size
-  4,608, expert width 2,304: about 587B expert and 6B other parameters, trained
-  in bf16):
+  gradients and Adam states (set in the file's own `bf16` block). Gradients
+  accumulate in bf16 (`data_types.grad_accum_dtype`). Left unset, accumulation
+  defaults to fp32, and ZeRO-2 with CPU offload then keeps an fp32 gradient
+  buffer for all of a GPU's 18.3B expert parameters on the GPU until the
+  optimizer step, about 73 GB, which does not fit beside the weights and
+  activations. A step is one micro-batch (`gradient_accumulation_steps` 1), so
+  bf16 accumulation sums no micro-batches, and cross-GPU gradient reductions
+  stay in fp32. Estimates, from the model's configuration (48 MoE layers of
+  384 experts, hidden size 4,608, expert width 2,304: about 587B expert and 7B
+  other parameters, trained in bf16):
 
   | Per GPU | `standard` (8,192 tokens per GPU) | `long` (16,384 tokens per GPU) |
   |---|---|---|
-  | Weights: 1/32 of the experts plus the replicated rest, bf16 | about 49 GB | about 49 GB |
-  | Expert gradients, bf16, unsharded | about 37 GB | about 37 GB |
-  | Layer checkpoints, 48 layers | about 4 GB on GPU | about 7 GB, offloaded to CPU |
-  | Working set: one layer's MoE dispatch and expert activations, one 2,048-token LM-head chunk | about 4 GB | about 6 GB |
-  | Total, of 141 GB | about 94 GB | about 92 GB |
+  | Weights: 1/32 of the experts plus the replicated rest, bf16 | about 51 GB | about 51 GB |
+  | Gradients, bf16: the reduce bucket and the CPU-offload staging buffer, streamed to the host | about 3 GB | about 3 GB |
+  | Layer checkpoints, 48 layers (`standard` also keeps each layer's MoE output for `combine_replay`) | about 7 GB on GPU | about 7 GB, offloaded to CPU |
+  | Working set: one layer's recompute and backward, MoE dispatch and expert activations, one 2,048-token LM-head chunk | about 6 GB | about 10 GB |
+  | Total, of 141 GB, before CUDA, NCCL and UCCL buffers | about 67 GB | about 64 GB |
+
+  Images add to this: the vision tower isn't checkpointed, and every GPU that
+  holds part of an image encodes the whole image, about 4 MB per image token.
 
   Host RAM: each GPU's optimizer partition (its 18.3B expert parameters and
   1/32 of the rest) holds bf16 master weights, gradients and two Adam moments,

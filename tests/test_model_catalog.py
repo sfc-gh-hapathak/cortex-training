@@ -571,6 +571,29 @@ def test_deepseek_v41_training_meshes_match_the_completed_h200_runs():
             assert ds_config["zero_optimization"]["offload_optimizer"]["device"] == "cpu"
 
 
+def test_inkling2_full_weight_training_accumulates_gradients_in_bf16():
+    # Without data_types the engine defaults accumulation to fp32, and ZeRO-2 offload then keeps an fp32 gradient
+    # buffer for every local expert on the GPU (about 68 GiB at EP32), which ran the first full-weight job out of memory.
+    files = sorted(
+        (model_id, folder / context / "h200-training-full.json")
+        for model_id, (folder, _) in _models().items()
+        if model_id.startswith("thinkingmachines/Inkling-2")
+        for context in ("standard", "long")
+        if (folder / context / "h200-training-full.json").is_file()
+    )
+    assert [path.parent.name for _, path in files] == ["long", "standard"]
+    for model_id, path in files:
+        body = json.loads(path.read_text())
+        training = _config(body)
+        ds_config = training["ds_config"]
+        assert ds_config["data_types"] == {"grad_accum_dtype": "bf16"}, path
+        assert ds_config["gradient_accumulation_steps"] == 1, path
+        assert ds_config["bf16"]["bf16_master_weights_and_grads"] is True, path
+        assert ds_config["zero_optimization"]["offload_optimizer"]["device"] == "cpu", path
+        assert "communication_data_type" not in ds_config, path
+        assert job_errors(body) == [], path
+
+
 def test_deepseek_v41_sampler_captures_every_layer_for_router_replay():
     model_id = "deepseek-ai/DeepSeek-V4.1-Flash-1017"
     for context in ("standard", "long"):

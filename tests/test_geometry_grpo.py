@@ -364,7 +364,7 @@ def test_an_inkling_full_weight_job_takes_the_catalog_s_full_layout(catalog_job,
     assert training["model_options"]["checkpointing"]["offload"] is offload
     assert ds["zero_optimization"]["offload_optimizer"]["device"] == "cpu"
     assert ds["bf16"] == {"enabled": True, "bf16_master_weights_and_grads": True, "bf16_optimizer_states": True}
-    assert "data_types" not in ds
+    assert ds["data_types"] == {"grad_accum_dtype": "bf16"}
     # rl_quickstart/overrides-full.json's GRPO rate.
     assert training["optimizer"]["lr"] == 3e-6
     engine = sampling["vllm_config"]["extra_engine_kwargs"]

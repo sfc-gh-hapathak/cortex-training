@@ -477,7 +477,7 @@ class TestJob:
         assert training["optimizer"]["lr"] == 2e-5
         assert ds["zero_optimization"]["offload_optimizer"]["device"] == "cpu"
         assert ds["bf16"] == {"enabled": True, "bf16_master_weights_and_grads": True, "bf16_optimizer_states": True}
-        assert "data_types" not in ds
+        assert ds["data_types"] == {"grad_accum_dtype": "bf16"}
         assert training["model_options"]["checkpointing"]["offload"] is offload
         assert training["attn_implementation"] == "flex_attention"
         task = inkling_train.make_task(config)

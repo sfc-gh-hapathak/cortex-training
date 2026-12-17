@@ -50,6 +50,9 @@
             "enabled": true,
             "bf16_master_weights_and_grads": true,
             "bf16_optimizer_states": true
+          },
+          "data_types": {
+            "grad_accum_dtype": "bf16"
           }
         },
         "router_replay": {
