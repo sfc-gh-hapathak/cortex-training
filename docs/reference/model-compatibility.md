@@ -79,8 +79,10 @@ prompts with its own tokenizer.
   FlexAttention on 32 H200s across four nodes (EP32/SP8, ZeRO-2), with
   rank-16 adapters on the attention `wq_du`/`wv_dv` projections only. LoRA
   goes on the routed experts only when the sampler serves them in BF16; on
-  today's samplers the experts are served in 8 bits and take no LoRA, so the
-  client refuses an expert target such as `experts.w1` (see the
+  today's samplers the experts are served in 8 bits and take no LoRA, so a
+  sampling sub-job's expert target such as `experts.w1` is refused: the
+  service decides from the model it serves, and the client refuses early for
+  the model names it knows (see the
   [REST API](rest-api.md#optimizer-canonicalization)). Expert parallelism uses
   UCCL with a 2,048-token MoE chunk, and the LM head is chunked at 2,048 tokens with
   `prime_rl.fused_cross_entropy=false`. The `long` tier offloads activations to
