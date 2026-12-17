@@ -70,3 +70,8 @@ def test_the_pad_id_is_the_tokenizers_pad_then_eos_then_the_stop_token():
     # tinker-cookbook's tml_v0 tokenizer adapter: no pad_token_id, eos_token_id possibly None.
     assert runner.pad_token_id_for(SimpleNamespace(eos_token_id=200006), [200006]) == 200006
     assert runner.pad_token_id_for(SimpleNamespace(eos_token_id=None), ["</s>", 200006]) == 200006
+
+
+def test_a_pad_or_eos_id_of_zero_is_kept():
+    assert runner.pad_token_id_for(SimpleNamespace(pad_token_id=0, eos_token_id=6), [7]) == 0
+    assert runner.pad_token_id_for(SimpleNamespace(pad_token_id=None, eos_token_id=0), [7]) == 0

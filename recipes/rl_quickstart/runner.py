@@ -88,7 +88,9 @@ def pad_token_id_for(tokenizer, stop_sequences) -> int:
     tinker-cookbook's tokenizer for a ``tml_renderers`` model (Inkling 2 Small's ``tml_v0``) has no
     ``pad_token_id`` and may have no ``eos_token_id``.
     """
-    pad_token_id = getattr(tokenizer, "pad_token_id", None) or getattr(tokenizer, "eos_token_id", None)
+    pad_token_id = getattr(tokenizer, "pad_token_id", None)
+    if pad_token_id is None:
+        pad_token_id = getattr(tokenizer, "eos_token_id", None)
     if pad_token_id is None:
         pad_token_id = next(
             (int(stop) for stop in stop_sequences if isinstance(stop, int) and not isinstance(stop, bool)), None
