@@ -1,9 +1,9 @@
 # Copyright 2025 Snowflake Inc.
 # SPDX-License-Identifier: Apache-2.0
 
-"""CaPtain's SFT rows on Inkling 2 Small: ids, image pads and media, the loss mask, the job, and refused rows.
+"""Chat SFT rows with images on Inkling 2 Small: ids, image pads and media, the loss mask, the job, and refused rows.
 
-Rows render with Inkling 2 Small's vendored chat template (tests/fixtures/chat_templates/inkling-2-small.jinja, the
+The rows are synthetic, written here. Rows render with Inkling 2 Small's vendored chat template (tests/fixtures/chat_templates/inkling-2-small.jinja, the
 one the other Inkling tests use) and a reduced copy of its tokenizer in tests/fixtures/inkling-2-small-tokenizer (from
 thinkingmachines/Inkling-2-Small-MXFP8): the real special tokens and ids, and only the vocabulary these rows use, so
 they encode to the real ids. Its make_tokenizer.py writes it from the real tokenizer, with the real
@@ -27,11 +27,10 @@ import torch  # noqa: E402
 
 from recipes import inkling_chat  # noqa: E402
 from recipes.inkling_image_tag import QWEN_IMAGE_TAG  # noqa: E402
-from recipes.sft_quickstart.captain_inkling import task as inkling_task  # noqa: E402
-from recipes.sft_quickstart.captain_inkling import train as inkling_train  # noqa: E402
-from recipes.sft_quickstart.captain_inkling.task import CaptainInklingTask  # noqa: E402
-from recipes.sft_quickstart.captain_inkling.task import RowRefused  # noqa: E402
-from recipes.sft_quickstart.runner import CausalCrossEntropy  # noqa: E402
+from recipes.sft_quickstart.inkling_sft import task as inkling_task  # noqa: E402
+from recipes.sft_quickstart.inkling_sft import train as inkling_train  # noqa: E402
+from recipes.sft_quickstart.inkling_sft.task import InklingSFTTask  # noqa: E402
+from recipes.sft_quickstart.inkling_sft.task import RowRefused  # noqa: E402
 from recipes.sft_quickstart.runner import collate_sequences  # noqa: E402
 from recipes.sft_quickstart.runner import job_body  # noqa: E402
 from tests.inkling_tokenizer import INKLING_TEMPLATE  # noqa: E402
@@ -77,7 +76,7 @@ def _image(root: Path, name: str, size: tuple[int, int], fmt: str) -> bytes:
 
 def _agent_row(**meta) -> dict:
     return {
-        "id": "ep#req-002",
+        "id": "agent#0",
         "images": ["images/head.png", "images/wrist.jpg"],
         "tools": TOOLS,
         "messages": [
@@ -117,14 +116,14 @@ def _qa_row(row_id="qa#0", **meta) -> dict:
             {"role": "user", "content": "Q2?"},
             {"role": "assistant", "content": "A2."},
         ],
-        "meta": {"source": "qapack", **meta},
+        "meta": meta,
     }
 
 
-def _task(tmp_path, tokenizer, rows, **settings) -> CaptainInklingTask:
+def _task(tmp_path, tokenizer, rows, **settings) -> InklingSFTTask:
     data = tmp_path / "rows.jsonl"
     data.write_text("".join(json.dumps(row) + "\n" for row in rows))
-    task = CaptainInklingTask(data=str(data), image_root=str(tmp_path), tokenizer_path=str(TOKENIZER), **settings)
+    task = InklingSFTTask(data=str(data), image_root=str(tmp_path), tokenizer_path=str(TOKENIZER), **settings)
     task._tokenizer = tokenizer
     return task
 
@@ -256,6 +255,20 @@ class TestRows:
     def test_a_text_row_has_no_media(self, tmp_path, tokenizer):
         assert _task(tmp_path, tokenizer, [_qa_row()]).encode(0, max_seq_len=65536).media is None
 
+    def test_an_image_that_is_not_an_rgb_png_or_jpeg_travels_as_an_rgb_png(self, tmp_path, tokenizer, images):
+        import io
+
+        from PIL import Image
+
+        # head.png again, as an RGBA PNG: the same size and tiles, its pixels sent as an RGB PNG.
+        Image.new("RGBA", (100, 50), (10, 120, 200, 255)).save(tmp_path / "images" / "head.png", format="PNG")
+        sequence = _task(tmp_path, tokenizer, [_agent_row()]).encode(0, max_seq_len=65536)
+        head, wrist = sequence.media.items
+        assert wrist == images[1]
+        with Image.open(io.BytesIO(head)) as image:
+            assert (image.format, image.mode, image.size) == ("PNG", "RGB", (100, 50))
+        assert [end - start for start, end in inkling_task.image_runs(sequence.input_ids)] == [6, 3]
+
 
 def _qa_task_ids(tmp_path, tokenizer, row):
     return _expected_ids(tokenizer, row, [])
@@ -281,40 +294,36 @@ class TestLossMask:
         assert sequence.loss_mask == expected[1:] + [0.0]
         assert sequence.loss_mask[-1] == 0.0
 
-    def test_turn_index_supervises_only_the_last_turn(self, tmp_path, tokenizer, images):
-        sequence, spans = self._encode(tmp_path, tokenizer, _agent_row(turn_index=1))
-        weights = _weights(sequence)
-        (first_start, first_end), (last_start, last_end) = spans
-        assert set(weights[first_start:first_end]) == {0.0}
-        assert set(weights[last_start:last_end]) == {1.0}
-        assert sum(weights) == last_end - last_start
-
     def test_supervise_turns_picks_exactly_those_turns(self, tmp_path, tokenizer):
-        sequence, spans = self._encode(tmp_path, tokenizer, _qa_row(supervise_turns=[0], turn_index=1, loss_weight=1.0))
+        sequence, spans = self._encode(tmp_path, tokenizer, _qa_row(supervise_turns=[0]))
         weights = _weights(sequence)
         assert set(weights[spans[0][0] : spans[0][1]]) == {1.0}
         assert set(weights[spans[1][0] : spans[1][1]]) == {0.0}
 
-    def test_qa_rows_take_qa_loss_weight(self, tmp_path, tokenizer):
-        sequence, spans = self._encode(tmp_path, tokenizer, _qa_row(), qa_loss_weight=0.25)
+    def test_loss_weight_weights_the_supervised_tokens(self, tmp_path, tokenizer):
+        sequence, spans = self._encode(tmp_path, tokenizer, _qa_row(loss_weight=0.25))
         weights = _weights(sequence)
         assert {weights[i] for start, end in spans for i in range(start, end)} == {0.25}
         assert sum(weights) == pytest.approx(0.25 * sum(end - start for start, end in spans))
 
-    def test_loss_weight_comes_before_qa_loss_weight(self, tmp_path, tokenizer, images):
-        qa, spans = self._encode(tmp_path, tokenizer, _qa_row(loss_weight=2.0), qa_loss_weight=0.25)
-        assert {_weights(qa)[i] for start, end in spans for i in range(start, end)} == {2.0}
-        agent, spans = self._encode(tmp_path, tokenizer, _agent_row(source="agent"), qa_loss_weight=0.25)
-        assert {_weights(agent)[i] for start, end in spans for i in range(start, end)} == {1.0}
+    def test_a_row_without_a_loss_weight_weighs_one(self, tmp_path, tokenizer, images):
+        for row in (_qa_row(), _agent_row()):
+            sequence, spans = self._encode(tmp_path, tokenizer, row)
+            assert {_weights(sequence)[i] for start, end in spans for i in range(start, end)} == {1.0}
+
+    def test_supervise_turns_and_loss_weight_together(self, tmp_path, tokenizer):
+        sequence, spans = self._encode(tmp_path, tokenizer, _qa_row(supervise_turns=[1], loss_weight=2.0))
+        weights = _weights(sequence)
+        assert set(weights[spans[0][0] : spans[0][1]]) == {0.0}
+        assert set(weights[spans[1][0] : spans[1][1]]) == {2.0}
 
     def test_bad_supervise_turns_are_refused(self, tmp_path, tokenizer):
         with pytest.raises(RowRefused, match=r"^qa#0: supervise_turns \[2\] vs 2"):
             self._encode(tmp_path, tokenizer, _qa_row(supervise_turns=[2]))
 
-    def test_a_constant_normalizer_is_the_captain_loss(self, tmp_path, tokenizer):
-        assert isinstance(_task(tmp_path, tokenizer, [_qa_row()]).step_loss(), CausalCrossEntropy)
-        loss = _task(tmp_path, tokenizer, [_qa_row()], loss_tokens_per_step=100.0).step_loss()
-        assert loss.processing()["loss_fn"] == "weighted_cross_entropy"
+    def test_the_task_trains_on_the_runners_default_loss(self, tmp_path, tokenizer):
+        # No step_loss(): the runner trains every step on CausalCrossEntropy, each step's token-weighted mean.
+        assert not hasattr(_task(tmp_path, tokenizer, [_qa_row()]), "step_loss")
 
 
 class TestRefusals:
@@ -323,14 +332,14 @@ class TestRefusals:
         row["messages"][2]["content"] = [{"type": "image", "image": "images/head.png"}]
         row["images"] = ["images/head.png", "images/head.png", "images/wrist.jpg"]
         task = _task(tmp_path, tokenizer, [row])
-        with pytest.raises(RowRefused, match=r"^ep#req-002: .*assistant"):
+        with pytest.raises(RowRefused, match=r"^agent#0: .*assistant"):
             task.encode(0, max_seq_len=65536)
 
     def test_a_row_longer_than_the_context_is_refused(self, tmp_path, tokenizer, images):
         task = _task(tmp_path, tokenizer, [_agent_row()])
         n = len(task.encode(0, max_seq_len=65536).input_ids)
         task.encode(0, max_seq_len=n)
-        with pytest.raises(RowRefused, match=rf"^ep#req-002: encodes to {n} tokens.*max_seq_len={n - 1}"):
+        with pytest.raises(RowRefused, match=rf"^agent#0: encodes to {n} tokens.*max_seq_len={n - 1}"):
             task.encode(0, max_seq_len=n - 1)
 
     def test_a_step_whose_image_crosses_a_window_is_not_refused(self, tmp_path, tokenizer, images):
@@ -364,7 +373,7 @@ class TestRefusals:
         swapped = _agent_row()
         swapped["images"] = ["images/wrist.jpg", "images/head.png"]
         with pytest.raises(
-            RowRefused, match=r"^ep#req-002: images\[0\] is 'images/wrist.jpg' but image part 0 is 'images/head.png'$"
+            RowRefused, match=r"^agent#0: images\[0\] is 'images/wrist.jpg' but image part 0 is 'images/head.png'$"
         ):
             _task(tmp_path, tokenizer, [swapped]).encode(0, max_seq_len=65536)
 
@@ -379,7 +388,7 @@ class TestRefusals:
         lines = str(error.value).splitlines()
         assert lines[0] == "3 of 3 rows would be refused:"
         assert lines[1].startswith("qa#0: encodes to")
-        assert lines[2].startswith("ep#req-002: message 4: an image in an assistant message")
+        assert lines[2].startswith("agent#0: message 4: an image in an assistant message")
         assert lines[3].startswith("row 2: encodes to")
 
     def test_an_unknown_role_is_refused_by_name(self, tmp_path, tokenizer):
@@ -408,7 +417,7 @@ class TestRefusals:
     def test_a_tokenizer_that_does_not_load_fails_once_with_its_own_error(self, tmp_path, monkeypatch):
         data = tmp_path / "rows.jsonl"
         data.write_text("".join(json.dumps(_qa_row(row_id=f"qa#{i}")) + "\n" for i in range(3)))
-        task = CaptainInklingTask(data=str(data), image_root=None, tokenizer_path=str(tmp_path / "no-tokenizer"))
+        task = InklingSFTTask(data=str(data), image_root=None, tokenizer_path=str(tmp_path / "no-tokenizer"))
         calls = []
 
         def from_pretrained(path):
@@ -520,14 +529,13 @@ class TestJob:
         with pytest.raises(ValueError, match="context must be one of"):
             inkling_train.make_task(inkling_train.Config(context="short", data="rows.jsonl"))
 
-    def test_config_keeps_captains_field_names(self):
+    def test_config_has_the_sft_examples_field_names(self):
         fields = set(inkling_train.Config.__chz_fields__)
         assert {
-            "data", "image_root", "captain_repo", "config", "max_steps", "eval_every", "log_path",
-            "loss_tokens_per_step", "qa_loss_weight", "context", "preflight",
+            "data", "image_root", "config", "max_steps", "eval_every", "log_path", "context", "lora", "preflight",
+            "reasoning_effort", "tokenizer", "debug_image_tag",
         } <= fields
-        config = inkling_train.Config()
-        assert config.lora and config.loss_tokens_per_step is None and config.captain_repo is None
+        assert inkling_train.Config().lora
 
     @pytest.mark.parametrize("tag", ["default", None, "", QWEN_IMAGE_TAG])
     def test_a_run_without_an_inkling_image_tag_is_refused_before_any_job(self, monkeypatch, tag):
@@ -547,7 +555,7 @@ class TestJob:
     def test_preflight_refuses_before_any_job(self, tmp_path, tokenizer, monkeypatch):
         data = tmp_path / "rows.jsonl"
         data.write_text(json.dumps(_qa_row()) + "\n")
-        monkeypatch.setattr(inkling_task.CaptainInklingTask, "tokenizer", lambda self: tokenizer)
+        monkeypatch.setattr(inkling_task.InklingSFTTask, "tokenizer", lambda self: tokenizer)
         monkeypatch.setattr(inkling_train, "train", lambda config, task: pytest.fail("a job was started"))
         config = inkling_train.Config(
             data=str(data), preflight=True, max_seq_len=20, debug_image_tag=INKLING_IMAGE_TAG
@@ -562,11 +570,11 @@ class TestJob:
             inkling_train.Config(
                 data="rows.jsonl",
                 image_root="root",
-                qa_loss_weight=0.3,
+                reasoning_effort="high",
                 context="long",
                 debug_image_tag=INKLING_IMAGE_TAG,
             )
         )
         assert seen["task"] is task
-        assert (task.data, task.image_root, task.qa_loss_weight, task.sp_size) == ("rows.jsonl", "root", 0.3, 8)
+        assert (task.data, task.image_root, task.reasoning_effort, task.sp_size) == ("rows.jsonl", "root", "high", 8)
         assert callable(task.tokenizer)

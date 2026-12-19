@@ -1,6 +1,6 @@
 """Tests for ``recipes.inkling_chat``, the Inkling 2 chat codec the recipes share: its ids and tiles (the parts
-Geometry3K uses) and the template's ids for rows whose images are files (what CaPtain uses). The ids are checked on
-the tiny tokenizer in tests/inkling_tokenizer.py, which carries Inkling 2 Small's vendored chat template
+Geometry3K uses) and the template's ids for rows whose images are files (what the Inkling SFT task uses). The ids are
+checked on the tiny tokenizer in tests/inkling_tokenizer.py, which carries Inkling 2 Small's vendored chat template
 (tests/fixtures/chat_templates/inkling-2-small.jinja)."""
 
 from __future__ import annotations

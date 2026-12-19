@@ -1,12 +1,12 @@
-"""CaPtain robot-agent SFT on Inkling 2 Small (LoRA or full-weight, H200) through the shared SFT runner."""
+"""Chat SFT with images on Inkling 2 Small (LoRA or full-weight, H200) through the shared SFT runner."""
 
 import logging
 from typing import Any
 
 import chz
 from recipes.inkling_image_tag import check_inkling_image_tag
-from recipes.sft_quickstart.captain_inkling.task import CaptainInklingTask
-from recipes.sft_quickstart.captain_inkling.task import DEFAULT_MAX_TOKENS_PER_MB
+from recipes.sft_quickstart.inkling_sft.task import DEFAULT_MAX_TOKENS_PER_MB
+from recipes.sft_quickstart.inkling_sft.task import InklingSFTTask
 from recipes.sft_quickstart.runner import job_body
 from recipes.sft_quickstart.runner import train
 
@@ -37,25 +37,16 @@ class Config:
     max_steps: int = 1000
     lr_schedule: str = "cosine"
     warmup_ratio: float = 0.013
-    # Every step's loss is sum(weight * NLL) / loss_tokens_per_step, CaPtain's constant normalizer:
-    # compute it for Inkling's tokens and this run's rows a step. None uses each step's own
-    # token-weighted mean.
-    loss_tokens_per_step: float | None = None
     eval_every: int = 0
     pad_to_max_length: bool = False
 
-    # The data's JSONL file and the directory its image paths are relative to.
+    # The rows' JSONL file (chats with image parts; see task.py) and the directory its image paths are relative to.
     data: str | None = None
     image_root: str | None = None
-    # A CaPtain checkout: only its text-hint mask (mask_text_hints > 0) needs it.
-    captain_repo: str | None = None
     # Inkling 2's tokenizer and chat template (model id or directory); None uses `model`.
     tokenizer: str | None = None
     # The chat template's thinking effort, the same for every row.
     reasoning_effort: str = "none"
-    qa_loss_weight: float = 0.5
-    mask_text_hints: float = 0.0
-    mask_seed: int = 0
     # Encode every row the run uses before creating the job, so a row or step the job would refuse (an image in
     # an assistant message, a row over max_seq_len, fewer rows a step than data-parallel shards) fails up front,
     # by name, rather than at its step. No step is refused for an image across sequence-parallel windows: the
@@ -68,7 +59,7 @@ class Config:
     enable_thinking: bool = False
     renderer_name: str | None = None
 
-    log_path: str = "/tmp/cortex-training-recipes/captain-inkling-sft"
+    log_path: str = "/tmp/cortex-training-recipes/inkling-sft"
     wandb_project: str | None = None
     wandb_name: str | None = None
     sf_tracking: bool = False
@@ -81,31 +72,26 @@ def training_config(config: Config) -> dict[str, Any]:
     )
 
 
-def make_task(config: Config) -> CaptainInklingTask:
+def make_task(config: Config) -> InklingSFTTask:
     if config.context not in CONTEXTS:
         raise ValueError(f"context must be one of {CONTEXTS}, got {config.context!r}")
     training = training_config(config)
     sp_size = int(training.get("sp_size") or 1)
-    return CaptainInklingTask(
+    return InklingSFTTask(
         data=config.data,
         image_root=config.image_root,
         tokenizer_path=config.tokenizer or config.model,
-        qa_loss_weight=config.qa_loss_weight,
         reasoning_effort=config.reasoning_effort,
-        loss_tokens_per_step=config.loss_tokens_per_step,
         sp_size=sp_size,
         dp_size=max(1, int(training.get("n_gpus") or sp_size) // sp_size),
         max_tokens_per_mb=int((training.get("mb_spec") or {}).get("max_tokens_per_mb") or DEFAULT_MAX_TOKENS_PER_MB),
-        captain_repo=config.captain_repo,
-        mask_text_hints=config.mask_text_hints,
-        mask_seed=config.mask_seed,
     )
 
 
 def main(config: Config) -> dict[str, Any]:
     check_inkling_image_tag(config.model, config.debug_image_tag)
     if not config.data:
-        raise SystemExit("data= is required; see recipes/sft_quickstart/captain_inkling/README.md")
+        raise SystemExit("data= is required; see recipes/sft_quickstart/inkling_sft/README.md")
     task = make_task(config)
     if config.preflight:
         logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(message)s")
