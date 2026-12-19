@@ -1,17 +1,16 @@
-"""CaPtain robot-agent SFT data on Inkling 2 Small, for the shared SFT runner.
+"""Chat SFT rows with images on Inkling 2 Small, for the shared SFT runner.
 
-The rows are CaPtain's JSONL (``sft/data/FORMAT.md`` in a CaPtain checkout): chat turns with camera images and
-tool calls, and packed visual-QA rows. Unlike the Qwen example (``../captain/``), which runs CaPtain's own
-``RolloutSFTDataset``, this adapter renders each row with Inkling 2's chat template (``recipes/inkling_chat.py``)
-and applies FORMAT.md's supervision rules to Inkling's assistant spans:
+The rows are JSONL chats: ``messages`` (system, user, assistant and tool turns; a user or tool turn's content may be a
+list of ``{"type": "text"}`` and ``{"type": "image", "image": <path>}`` parts), optional ``tools``, an optional
+``images`` list (the image parts' own paths, in order) and an optional ``meta``. Each row renders with Inkling 2's
+chat template (``recipes/inkling_chat.py``):
 
 - each image is the marker ``<|content_image|>`` then ``ceil(H/40) * ceil(W/40)`` pads ``<|unused_200054|>`` (H, W
   the image's own size), and its file's bytes travel in the batch, in order of appearance, for the training job to
   preprocess;
 - an assistant turn is supervised from its role token ``<|message_model|>`` through its
-  ``<|content_model_end_sampling|>``; ``meta.supervise_turns``, ``meta.turn_index`` and the per-row loss weight
-  (``meta.loss_weight``, then ``qa_loss_weight`` for QA sources, then 1.0) pick the turns and weight them as
-  CaPtain's trainer does.
+  ``<|content_model_end_sampling|>``; ``meta.supervise_turns`` (0-based assistant turns) picks the turns, every turn
+  otherwise, and ``meta.loss_weight`` (1.0 otherwise) weights them.
 
 A row is refused (``RowRefused``, naming it by its ``id`` or ``row <i>``) when it puts an image in an assistant
 message, lists ``images`` that are not its image parts' own paths, or encodes past the job's ``max_seq_len``: no row
@@ -21,22 +20,17 @@ for where its images fall.
 
 from __future__ import annotations
 
+import io
 import json
 import logging
-import random
 from dataclasses import dataclass
 from dataclasses import field
 from pathlib import Path
-from types import ModuleType
 from typing import Any
 
 import datasets
 from jinja2 import TemplateError
 from recipes import inkling_chat
-from recipes.sft_quickstart.captain.task import ConstantNormalizedCrossEntropy
-from recipes.sft_quickstart.captain.task import encoded_image
-from recipes.sft_quickstart.captain.task import import_captain_sft
-from recipes.sft_quickstart.runner import CausalCrossEntropy
 from recipes.utils import RowMedia
 from recipes.utils import TrainSequence
 from recipes.utils import next_token_loss_mask
@@ -46,9 +40,8 @@ logger = logging.getLogger(__name__)
 # The job's micro-batch token budget when its training config has no ``mb_spec.max_tokens_per_mb``.
 DEFAULT_MAX_TOKENS_PER_MB = 10240
 
-# meta.source values that take qa_loss_weight (FORMAT.md, "Per-row loss weight").
-QA_SOURCES = ("qapack", "auxqa", "general")
-
+# Image files whose bytes go to the job as they are (when RGB); any other image goes as a PNG of its RGB pixels.
+ENCODED_IMAGE_FORMATS = ("PNG", "JPEG")
 
 # What a malformed row raises while it is rendered: bad values, unreadable images, missing keys (no messages), wrong
 # types (an image part without a path) and template errors (an unknown role, tool arguments that are not an object).
@@ -74,6 +67,19 @@ def row_name(row: dict, index: int) -> str:
     """The row's ``id``, or ``row <index>`` (0-based) when it has none."""
     row_id = row.get("id") if isinstance(row, dict) else None
     return str(row_id) if row_id not in (None, "") else f"row {index}"
+
+
+def image_bytes(path: Path) -> bytes:
+    """``path``'s bytes when they are an RGB PNG or JPEG, else a PNG of the image's RGB pixels."""
+    from PIL import Image
+
+    data = path.read_bytes()
+    with Image.open(io.BytesIO(data)) as image:
+        if image.format in ENCODED_IMAGE_FORMATS and image.mode == "RGB":
+            return data
+        buffer = io.BytesIO()
+        image.convert("RGB").save(buffer, format="PNG")
+    return buffer.getvalue()
 
 
 def _image_parts(messages: list[dict]) -> list[dict]:
@@ -104,23 +110,19 @@ def assistant_spans(ids: list[int]) -> list[tuple[int, int]]:
 
 
 def supervised_spans(spans: list[tuple[int, int]], meta: dict) -> list[tuple[int, int]]:
-    """FORMAT.md's turn selection: ``supervise_turns``, else the last turn when ``turn_index`` is set, else all."""
+    """The turns ``meta.supervise_turns`` names (0-based), else every turn."""
     if meta.get("supervise_turns") is not None:
         want = sorted({int(turn) for turn in meta["supervise_turns"]})
         if not want or want[0] < 0 or want[-1] >= len(spans):
             raise ValueError(f"supervise_turns {want} vs {len(spans)} assistant turns")
         return [spans[turn] for turn in want]
-    if meta.get("turn_index") is not None and spans:
-        return spans[-1:]
     return spans
 
 
-def row_weight(meta: dict, qa_loss_weight: float) -> float:
-    """``meta.loss_weight`` if set, else ``qa_loss_weight`` for a QA source, else 1.0."""
+def row_weight(meta: dict) -> float:
+    """``meta.loss_weight`` if set, else 1.0."""
     if meta.get("loss_weight") is not None:
         return float(meta["loss_weight"])
-    if meta.get("source") in QA_SOURCES:
-        return float(qa_loss_weight)
     return 1.0
 
 
@@ -141,43 +143,31 @@ def image_runs(ids: list[int]) -> list[tuple[int, int]]:
 
 
 @dataclass
-class CaptainInklingTask:
+class InklingSFTTask:
     data: str
     # Image paths in the rows are relative to this directory; None reads them as given.
     image_root: str | None
     # Inkling 2's tokenizer and chat template: a model id or a directory.
     tokenizer_path: str
-    qa_loss_weight: float = 0.5
     # The template's thinking effort, the same for every row.
     reasoning_effort: str = "none"
-    # CaPtain's constant normalizer C; None trains on each step's token-weighted mean.
-    loss_tokens_per_step: float | None = None
     # The job's sequence-parallel size, data-parallel size (n_gpus // sp_size) and micro-batch token budget
     # (``mb_spec.max_tokens_per_mb``). preflight refuses a step of fewer rows than dp_size; the job lets Inkling 2
     # images cross sequence-parallel windows, so none of them refuses a step for where its images fall.
     sp_size: int = 1
     dp_size: int = 1
     max_tokens_per_mb: int = DEFAULT_MAX_TOKENS_PER_MB
-    # A CaPtain checkout, for its text-hint mask (mask_text_hints > 0); not needed otherwise.
-    captain_repo: str | None = None
-    mask_text_hints: float = 0.0
-    mask_seed: int = 0
-    name: str = "captain-inkling"
+    name: str = "inkling-sft"
     _rows: list[dict] | None = field(default=None, init=False, repr=False)
     _tokenizer: Any = field(default=None, init=False, repr=False)
-    _captain: ModuleType | None = field(default=None, init=False, repr=False)
 
     def __post_init__(self) -> None:
-        if self.loss_tokens_per_step is not None:
-            ConstantNormalizedCrossEntropy(self.loss_tokens_per_step)
         if self.sp_size < 1:
             raise ValueError(f"sp_size must be at least 1, got {self.sp_size}")
         if self.dp_size < 1:
             raise ValueError(f"dp_size must be at least 1, got {self.dp_size}")
         if self.max_tokens_per_mb < 1:
             raise ValueError(f"max_tokens_per_mb must be at least 1, got {self.max_tokens_per_mb}")
-        if self.mask_text_hints > 0 and not self.captain_repo:
-            raise ValueError("mask_text_hints > 0 uses CaPtain's mask: set captain_repo=")
 
     def tokenizer(self) -> Any:
         """Inkling 2's tokenizer; the runner pads with its pad id."""
@@ -186,12 +176,6 @@ class CaptainInklingTask:
 
             self._tokenizer = AutoTokenizer.from_pretrained(self.tokenizer_path)
         return self._tokenizer
-
-    def step_loss(self) -> Any:
-        """CaPtain's constant normalizer when set, else the runner's default."""
-        if self.loss_tokens_per_step is None:
-            return CausalCrossEntropy()
-        return ConstantNormalizedCrossEntropy(self.loss_tokens_per_step)
 
     def rows(self) -> list[dict]:
         if self._rows is None:
@@ -202,17 +186,6 @@ class CaptainInklingTask:
         """Row indices in file order, repeated for as many epochs as ``n_train`` rows take."""
         n_rows = len(self.rows())
         return datasets.Dataset.from_dict({"index": [index % n_rows for index in range(n_train)]})
-
-    def row(self, index: int) -> dict:
-        """Row ``index`` as it trains, after CaPtain's text-hint mask when ``mask_text_hints`` is set."""
-        row = self.rows()[index]
-        if self.mask_text_hints > 0:
-            if self._captain is None:
-                self._captain = import_captain_sft(self.captain_repo)
-            row, _ = self._captain.maybe_mask_row(
-                row, self.mask_text_hints, random.Random(self.mask_seed * 1_000_003 + index)
-            )
-        return row
 
     def image_paths(self, row: dict) -> list[Path]:
         """The row's image files in order of appearance: ``images``, else the image parts' own paths."""
@@ -240,7 +213,7 @@ class CaptainInklingTask:
         # Outside the row's error handling: a tokenizer that does not load fails with its own error, not as a row.
         tokenizer = self.tokenizer()
         try:
-            return self._encode(self.row(index), tokenizer, max_seq_len=max_seq_len)
+            return self._encode(row, tokenizer, max_seq_len=max_seq_len)
         except _ROW_ERRORS as error:
             reason = str(error) if type(error) is ValueError else f"{type(error).__name__}: {error}"
             raise RowRefused(f"{name}: {reason}") from None
@@ -272,7 +245,7 @@ class CaptainInklingTask:
         if len(spans) != n_assistant:
             raise ValueError(f"renders {len(spans)} assistant spans for {n_assistant} assistant messages")
         meta = row.get("meta") or {}
-        weight = row_weight(meta, self.qa_loss_weight)
+        weight = row_weight(meta)
         token_weights = [0.0] * len(ids)
         for start, end in supervised_spans(spans, meta):
             token_weights[start:end] = [weight] * (end - start)
@@ -284,7 +257,7 @@ class CaptainInklingTask:
             media = RowMedia(
                 kind="image",
                 token_id=inkling_chat.IMAGE_PAD_ID,
-                items=tuple(encoded_image(path) for path in paths),
+                items=tuple(image_bytes(path) for path in paths),
             )
         return TrainSequence(input_ids=ids, loss_mask=loss_mask, media=media)
 

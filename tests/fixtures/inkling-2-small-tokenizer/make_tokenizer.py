@@ -7,7 +7,7 @@
 
 ``REAL_TOKENIZER_DIR`` holds thinkingmachines/Inkling-2-Small-MXFP8's ``tokenizer.json``. The reduced tokenizer keeps
 the real special tokens and ids, the 256 byte tokens, and only the BPE tokens (with the merges that build them) that
-the rows of tests/test_captain_inkling.py encode to, so it encodes those rows to the real ids. It writes
+the rows of tests/test_inkling_sft.py encode to, so it encodes those rows to the real ids. It writes
 ``tokenizer.json`` and ``expected_ids.json`` (the real tokenizer's ids for each test row) and checks both.
 """
 
@@ -23,7 +23,7 @@ EFFORTS = ("none", "high")
 
 
 def test_rows() -> dict[str, dict]:
-    from tests import test_captain_inkling as rows
+    from tests import test_inkling_sft as rows
 
     return {"agent": rows._agent_row(), "qa": rows._qa_row()}
 
