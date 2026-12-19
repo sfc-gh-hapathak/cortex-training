@@ -1559,7 +1559,10 @@ def test_describe_shows_creation_spec_scope_and_ownership():
                 "job_id": "source-training-job",
                 "checkpoint_id": "cp_completed_weights_only",
             },
-            "inference": {"max_seq_len": 8192},
+            "inference": {
+                "max_seq_len": 8192,
+                "vllm_config": {"tensor_parallel_size": 2.0, "max_model_len": 8192.0},
+            },
         },
     }
     instance._get_model_deployment_job.assert_called_once_with(JOB_ID)
@@ -1579,8 +1582,50 @@ def test_describe_groups_the_configuration_under_spec():
             "gpu_type": "H200",
         },
         "source": {"type": "base_model", "model": "Qwen/Qwen3-1.7B"},
-        "inference": {"max_seq_len": 8192},
+        "inference": {
+            "max_seq_len": 8192,
+            "vllm_config": {"tensor_parallel_size": 2.0, "max_model_len": 8192.0},
+        },
     }
+
+
+def test_describe_shows_the_stored_engine_options_as_is():
+    job = marked_job()
+    stored = job["sub_jobs"][0]["inference_config"]["vllm_config"]
+    stored["speculative_config"] = {"method": "ngram", "num_speculative_tokens": 4.0}
+    instance = client()
+    instance._get_model_deployment_job = MagicMock(return_value=job)
+
+    described = instance.describe_model_deployment(DEPLOYMENT_ID)
+
+    assert described["spec"]["inference"]["vllm_config"] == stored
+    assert described["spec"]["inference"]["vllm_config"] is not stored
+    described["spec"]["inference"]["vllm_config"]["speculative_config"]["num_speculative_tokens"] = 8
+    assert stored["speculative_config"]["num_speculative_tokens"] == 4.0
+
+
+def test_describe_omits_engine_options_an_older_deployment_did_not_store():
+    job = marked_job()
+    inference_config = job["sub_jobs"][0]["inference_config"]
+    del inference_config["vllm_config"]
+    instance = client()
+    instance._get_model_deployment_job = MagicMock(return_value=job)
+
+    assert instance.describe_model_deployment(DEPLOYMENT_ID)["spec"]["inference"] == {"max_seq_len": 8192}
+
+
+def test_only_describe_shows_engine_options():
+    instance = client()
+    instance._get_model_deployment_job = MagicMock(return_value=marked_job())
+    instance.list_jobs = MagicMock(return_value=[marked_job()])
+
+    assert "vllm_config" in instance.describe_model_deployment(DEPLOYMENT_ID)["spec"]["inference"]
+    for metadata in (
+        instance.get_model_deployment(DEPLOYMENT_ID),
+        instance.wait_for_model_deployment(DEPLOYMENT_ID),
+        *instance.list_model_deployments(),
+    ):
+        assert "vllm_config" not in metadata
 
 
 def test_describe_hides_backing_ids_credentials_and_service_config():
