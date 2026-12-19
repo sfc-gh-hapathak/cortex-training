@@ -13,7 +13,8 @@ model-catalog/
 │   ├── model.json                 # model ID, license, architecture, validation dates
 │   ├── standard/<hw>-<kind>-<mode>.json   # the model's smaller max_seq_len tier
 │   └── long/<hw>-<kind>-<mode>.json       # the model's larger max_seq_len tier
-├── rl-pairings.json               # pairings the lifecycle sweep runs (see RL pairings)
+├── rl-pairings.json               # pairings the lifecycle sweep runs on H200 (see RL pairings)
+├── rl-pairings-b300.json          # pairings it runs on B300
 ├── schema.json                    # schema for model.json
 ├── validate_catalog.py
 └── smoke_test_catalog.py
@@ -23,7 +24,8 @@ model-catalog/
   `Qwen/Qwen3.6-35B-A3B` → `qwen3.6-35b-a3b`.
 - `<hw>` is `h200`, `b200` or `b300`, and matches the file's `hardware` field.
   Every model has H200 files. The Qwen and Nemotron models also have B300
-  files, except the Qwen3.6-35B-A3B LoRA files. DeepSeek-V4.1-Flash-1017 has a
+  files, except the Qwen3.6-35B-A3B LoRA files and the Qwen4-35B-A3B
+  long-context file. DeepSeek-V4.1-Flash-1017 has a
   standard-context B300 LoRA training file.
 - `<kind>` is `training` (one training sub-job) or `inference` (one sampling
   sub-job).
@@ -117,10 +119,13 @@ context-length claim takes the full-context flags:
 
 ## RL pairings
 
-`rl-pairings.json` lists the RL pairings the lifecycle sweep runs, as
-`MODEL--CONTEXT--MODE` IDs such as `qwen3.6-35b-a3b--standard--lora`. Each ID uses
+`rl-pairings.json` lists the RL pairings the lifecycle sweep runs on H200, and
+`rl-pairings-<hw>.json` the ones it runs on another GPU type (`rl-pairings-b300.json` for B300),
+as `MODEL--CONTEXT--MODE` IDs such as `qwen3.6-35b-a3b--standard--lora`. Each ID uses
 `models/MODEL/CONTEXT/<hw>-training-MODE.json` and the matching inference file, where `<hw>`
-is the file's `hardware` in lowercase. A model is swept only once its pairings are listed here.
+is the list's `hardware` in lowercase. A model is swept on a GPU type only once its pairings
+are listed in that type's list. The B300 list holds H200 pairings that also have B300 training
+and inference files; a pairing that has both can still be left out while it fails on B300.
 
 The sweep runs each pairing through one RL job lifecycle: create the job, sample, train two
 steps, sync weights, train two more, save resumable and weights-only checkpoints, cancel,

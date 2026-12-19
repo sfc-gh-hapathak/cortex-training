@@ -4347,7 +4347,10 @@ the given statuses; an unknown status is rejected.
 `describe` groups the deployment's configuration under `spec` for readability,
 in the same `deployment` / `source` / `inference` shape. It is a read view, not
 a `create` input: it may gain read-only fields, and it is not guaranteed to be
-accepted by `create`.
+accepted by `create`. `spec.inference.vllm_config` is the sub-job's stored
+`inference_config.vllm_config`, as stored, as a job read returns it: it
+includes the sizes the client or service filled in, and numbers may be floats.
+It is left out when the record stores no `vllm_config`. `get`, `list`, and `wait` don't return it.
 
 Missing metadata is reported, not guessed:
 
@@ -4467,7 +4470,7 @@ rows are not exercised by a live test. The streaming example
 | Expired session | HTTP 401 with code `390112` when the session token has expired: refresh it once (`credential_provider().refresh()`) and retry. `is_auth_expired()` recognizes it |
 | Wrong token type | HTTP 401 with code `390303` (`Invalid OAuth access token.`) for a session token sent as `Bearer`: send it as `Snowflake Token="..."`. Refreshing doesn't help |
 | `model` | The deployment ID, `sf-ct-<UUID>`; responses echo it as `model` |
-| Length limit | `max_completion_tokens`. `max_tokens` is rejected with HTTP 400, `{"error": {"type": "invalid_request_error", "param": "max_tokens", "code": "unsupported_parameter"}}` |
+| Length limit | `max_completion_tokens`. `max_tokens` is rejected with HTTP 400, `{"error": {"type": "invalid_request_error", "param": "max_tokens", "code": "unsupported_parameter"}}`. Other fields: [Request parameters](#request-parameters) |
 | Not ready | HTTP 503 `endpoint_failed` while the deployment is `PENDING` or `INITIALIZING`, and possibly briefly after it is dropped. Check its status with `get_model_deployment` |
 | Unavailable | HTTP 503 on a `READY` deployment: `endpoint_failed` when it is temporarily unavailable, or `frontend_overloaded` when the service is busy. Retry shortly |
 | Not found | HTTP 404 `model_not_found` for an unknown or malformed ID, a deployment that has failed or been dropped, or one the caller does not own or that lives in another schema. The last two are deliberate, so a caller cannot tell whether someone else's deployment exists |
@@ -4484,14 +4487,85 @@ one `data: <chat.completion.chunk JSON>` line per chunk and a final
 1. The first chunk's delta is `{"role": "assistant", "content": ""}`.
 2. Each following chunk's `choices[0].delta.content` is the next text.
 3. The last chunk before `[DONE]` has an empty delta and a non-null
-   `finish_reason` (`stop`, or `length` at `max_completion_tokens`).
+   `finish_reason` (`stop`, `length` at `max_completion_tokens`, or
+   `tool_calls`; see [Request parameters](#request-parameters)).
 4. With `"stream_options": {"include_usage": true}`, every chunk carries
    `"usage": null` and one more chunk, with `"choices": []`, carries the token
    counts.
 
-The status is already 200 once streaming starts, so a later failure cannot
-change it. The example treats a chunk with an `error` key, a `data` line that
-is not JSON, or a stream that ends without `[DONE]` as a failed call.
+A streaming call waits up to 15 seconds for the engine's first event before
+it answers. A refusal in that time, such as a prompt too long for the model
+(`context_length_exceeded`), is still HTTP 400, as without streaming. After 15
+seconds the status is already 200, so a later failure cannot change it: it
+arrives as that `error` chunk. The example treats a chunk with an `error` key,
+a `data` line that is not JSON, or a stream that ends without `[DONE]` as a
+failed call.
+
+#### Request parameters
+
+The request body takes the OpenAI fields below. Most values and limits were
+sent by hand to Qwen3 deployments, on the schema route and through AI Gateway;
+the byte caps, duplicate tool names, the rules for models that always think,
+and some refusal codes were not. Rows about thinking (`logprobs`, `reasoning_effort`) depend on the
+model. No automated test covers them.
+
+A refused value returns HTTP 400 with `"type": "invalid_request_error"`, the
+field in `param` (such as `tools[0].function.name`), and `code`
+`invalid_request` unless the row names another. A field that an object in the
+request doesn't take, such as `name` on a `tool` message, is
+`unsupported_parameter`, as is an OpenAI field this service doesn't support.
+A missing required field is `missing_required_parameter`. An optional field from the table set to `null`
+is the same as leaving it out; any other field is refused even when `null`.
+
+| Parameter | Accepted | Refused with another code |
+|---|---|---|
+| `model` | The deployment ID; through AI Gateway, the deployment's full name | A model with no chat template, or whose architecture has no chat support yet, refuses every chat call: `unsupported_value` |
+| `messages` | 1 to 2048 messages with role `system`, `developer`, `user`, `assistant`, or `tool`. `content` is a string, or `null` on an `assistant` message with `tool_calls`. An assistant message has 1 to 128 `tool_calls`, with distinct `id`s of at most 256 bytes and `arguments` a JSON object string. A `tool` message's `tool_call_id` must match a call in an earlier assistant message. An optional `name` is `[A-Za-z0-9_-]{1,64}`, not `null`, and not on `tool` messages. The model sees it: the service puts it before the message's text, as in `alice: hi` | Role `function`, or a `tool_calls` `type` other than `function`: `unsupported_value` |
+| `temperature` | 0 to 2; default 1 | |
+| `top_p` | 0 to 1; default 1 | |
+| `frequency_penalty`, `presence_penalty` | -2 to 2; default 0 | |
+| `n` | 1 to 8; default 1. Above 1 only when `temperature` and `top_p` are above 0 | Above 8, or above 1 with `temperature` or `top_p` at 0: `unsupported_value` |
+| `max_completion_tokens` | 1 to 131072. Without it, the reply stops at 4096 tokens or at the end of the context | A prompt, or prompt plus budget, over `max_seq_len`: `context_length_exceeded`, on `messages` or `max_completion_tokens` |
+| `stop` | A string, or a list of 1 to 4 strings; each non-empty and at most 4096 bytes | |
+| `stream` | `true` or `false` | |
+| `stream_options` | `{"include_usage": true}` (or `false`), only with `"stream": true` | |
+| `response_format` | `{"type": "text"}`; `{"type": "json_object"}`, when a message contains the word "json"; or `{"type": "json_schema", "json_schema": {...}}` with `name` (`[A-Za-z0-9_-]{1,64}`) and `schema`, and optional `description` and `strict`. The schema is at most 64 KiB of JSON, counting each non-ASCII character as `\uXXXX`, and nests at most 64 levels. A reply with `finish_reason: "stop"` follows the schema | Not an object, no or another `type`, or a JSON type with `tools` unless `tool_choice` is `"none"`: `unsupported_value`. A schema the engine can't compile: `invalid_structured_output` |
+| `logit_bias` | At most 300 token IDs of the deployment's tokenizer, as decimal strings, each mapped to -100 to 100 | An ID outside the model's vocabulary, or any `logit_bias` on a deployment with `speculative_config`: `invalid_sampling_params` |
+| `logprobs` | `true` or `false`; `true` only while thinking is off, so never on a model that always thinks | |
+| `top_logprobs` | 0 to 5, only with `"logprobs": true` | |
+| `reasoning_effort` | `none`, `minimal`, `low`, `medium`, `high`, or `xhigh`. Without it, `none` on a model that can turn thinking off, else `low` | Another value, or `none` on a model that always thinks: `unsupported_value` |
+| `tools` | 1 to 128 tools of `"type": "function"`, at most 1 MiB of JSON in all. `function.name` is `[A-Za-z0-9_-]{1,64}` and distinct; `description`, `parameters` (an object schema, with the `json_schema` limits), and `strict` are optional | Another tool `type`: `unsupported_value` |
+| `tool_choice` | `"none"`, `"auto"`, `"required"`, or `{"type": "function", "function": {"name": ...}}` naming one of `tools`; only with `tools` | Another `type`: `unsupported_value` |
+| `parallel_tool_calls` | `true` or `false`; only with `tools` | |
+| `metadata` | An object | |
+| `modalities` | `["text"]` | Anything else: `unsupported_value` |
+| `store` | `false` | `true`: `unsupported_value` |
+
+Any other field, such as `max_tokens` or `seed`, is refused with HTTP 400, and
+`param` names the field. Requests are text only: a `content` array, with text
+parts or an image, is refused on `messages[i].content`.
+
+These fields add to the response:
+
+- **Logprobs.** `choices[i].logprobs` is `{"content": [...], "refusal": null}`,
+  one item per answer token: `{"token", "logprob", "bytes", "top_logprobs"}`,
+  where `top_logprobs` holds `top_logprobs` items of the same shape without
+  their own `top_logprobs`. It is `null` without `logprobs`. Streamed, every
+  content chunk carries its tokens' logprobs, and the role and finish chunks
+  carry `null`. Tool-call tokens have none, so an answer that only calls a tool
+  has `"content": []`.
+- **Tool calls.** `message.tool_calls` is a list of `{"id", "type":
+  "function", "function": {"name", "arguments"}}`, with `arguments` a JSON
+  string; `content` is `null` unless the model wrote text before the call, and
+  `finish_reason` is `tool_calls`, or
+  `stop` for a named `tool_choice`. Streamed, the first chunk still has
+  `"content": ""`; then `delta.tool_calls` chunks follow, where each call's
+  first chunk carries `index`, `id`, `type` and `function.name`, and the others
+  carry `index` and more `function.arguments`.
+- **Reasoning.** The thinking is not returned, only counted in
+  `usage.completion_tokens_details.reasoning_tokens`. It counts against
+  `max_completion_tokens`, so a small budget can end with
+  `finish_reason: "length"` and empty `content`.
 
 `GET {base_url}/models` is meant to list the `READY` deployments the caller
 owns in the schema, but see [section 15](#15-known-limitations), item 6.
@@ -4565,7 +4639,8 @@ call while the first still runs starts a second registration.
 `wait_for_registration` and `get_registration` read the operation's status
 with the Snowflake Connector's `get_query_status` (the SQL API cannot return a
 finished `CREATE MODEL`'s result), and `cancel_registration` calls
-`POST /api/v2/statements/{operation}/cancel`. A failed or cancelled
+`POST /api/v2/statements/{operation}/cancel` (a profile client runs
+`SYSTEM$CANCEL_QUERY` on its Connector session instead). A failed or cancelled
 registration leaves no model or version. `ABORTING` counts as still running
 until it becomes `ABORTED`. An operation ID that Snowflake still doesn't know
 after a minute (`NO_DATA`) makes the wait fail; `get_registration` reports it
@@ -4577,7 +4652,8 @@ CORTEX_TRAINING`) and `SHOW VERSIONS`, whose `metadata` holds `source_job`,
 `base_model` from each version's `model/model.yaml`. A version whose
 `model.yaml` is missing or can't be read keeps empty `kind` and `base_model`,
 gets an `error`, and stays in a `kind`-filtered list. `created_on` is turned
-from the SQL API's seconds into an ISO 8601 time in UTC.
+from the SQL API's seconds, or the Connector's timestamp, into an ISO 8601 time
+in UTC.
 `drop_registered_model` first checks with `SHOW MODELS` that the model is a
 `CORTEX_TRAINING` model. Unless `force`, it then reads `SHOW MODEL DEPLOYMENTS
 IN ACCOUNT FOR MODEL ... [VERSION ...]`, which finds deployments by the model's
@@ -4592,6 +4668,13 @@ model's only version (`092958`) or its default version (`092922`).
 A statement that the SQL API answers with 202 (still running) is read again
 until it ends, for up to `poll_timeout`, so an empty result always means a
 finished statement. A large result comes in pages (partitions), and every page
-is read.
+is read. A profile client runs these statements on its Connector session
+instead, because the SQL API does not accept its session token (`390146`).
+The session is locked while a statement runs, so there a statement still
+running after `poll_timeout` or 60 seconds, whichever is shorter, is cancelled
+and raises `TimeoutError`; a drop cancelled that way may still have taken
+effect. A refusal raises the Connector's `ProgrammingError` rather than
+`HTTPError`. An expired session signs in again
+once and the statement is run again.
 A cancelled registration's statement ends with error `000604`, which the
 client reports as `CANCELLED`.

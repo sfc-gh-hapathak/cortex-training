@@ -38,6 +38,7 @@ from __future__ import annotations
 
 import base64
 import contextlib
+import copy
 import email.utils
 import functools
 import gzip
@@ -93,6 +94,7 @@ from tenacity import wait_exponential_jitter
 from urllib3.exceptions import NewConnectionError
 
 from cortex_training import _artifact_download
+from cortex_training import _database_setup
 from cortex_training import _training_log
 from cortex_training import wire
 from cortex_training._artifact_download import DownloadCancelled
@@ -132,6 +134,7 @@ from cortex_training.model_deployment import DEPLOYMENT_STATUS_READY
 from cortex_training.model_deployment import DEPLOYMENT_STATUS_TERMINATED
 from cortex_training.model_deployment import DEPLOYMENT_STATUS_UNKNOWN
 from cortex_training.model_deployment import INFERENCE_MAX_SEQ_LEN
+from cortex_training.model_deployment import INFERENCE_VLLM_CONFIG
 from cortex_training.model_deployment import JOB_FIELD_CREATED_AT
 from cortex_training.model_deployment import JOB_FIELD_HARDWARE
 from cortex_training.model_deployment import JOB_FIELD_JOB_ID
@@ -741,6 +744,13 @@ def _write_private_json(path: Path, doc: Mapping[str, Any]) -> None:
 
 class _LogEnded(Exception):
     """Internal: the job ended while ``stream_logs`` was reading its log."""
+
+
+def _sql_error_code(exc: BaseException) -> str | None:
+    """The Snowflake error code of a failed SQL statement, from the SQL API or the Connector."""
+    if isinstance(exc, requests.HTTPError):
+        return _response_error_code(exc.response)
+    return _registry.error_code(exc)
 
 
 def _response_error_code(response: requests.Response | None) -> str | None:
@@ -1952,6 +1962,7 @@ def _model_deployment_metadata(
     deployment_id: str,
     *,
     base_url: str | None = None,
+    engine_options: bool = False,
 ) -> dict[str, Any]:
     """Render one marked job without exposing its backing job or sub-job IDs."""
     sub_job = _model_deployment_sub_job(job)
@@ -2111,6 +2122,8 @@ def _model_deployment_metadata(
         and result[OUT_DEPLOYMENT_CLASS] != PRODUCTION_DEPLOYMENT_CLASS
     ):
         result[OUT_BASE_URL] = base_url
+    if engine_options and inference_config.get(WIRE_VLLM_CONFIG) is not None:
+        result[INFERENCE_VLLM_CONFIG] = copy.deepcopy(inference_config[WIRE_VLLM_CONFIG])
     return result
 
 
@@ -2248,6 +2261,8 @@ def _model_deployment_description(
     }
     if OUT_NAME in metadata:
         result[OUT_SPEC][SPEC_DEPLOYMENT][OUT_NAME] = metadata[OUT_NAME]
+    if INFERENCE_VLLM_CONFIG in metadata:
+        result[OUT_SPEC][SPEC_INFERENCE][INFERENCE_VLLM_CONFIG] = metadata[INFERENCE_VLLM_CONFIG]
     return result
 
 
@@ -4390,6 +4405,8 @@ class CortexTrainingClient:
                 gateway is given for an EVALUATION deployment, or the gateway is not
                 visible to the current role.
             RuntimeError: If deployment creation fails.
+            HTTPError: With a PAT, if gateway is given and SHOW AI GATEWAYS fails.
+            snowflake.connector.errors.Error: The same, with a connection profile.
         """  # noqa: DOC501 - raised through _sanitized_model_deployment_request_error, which returns it
         raw_spec = (
             spec.to_public_spec()
@@ -4669,26 +4686,35 @@ class CortexTrainingClient:
 
         Raises:
             TimeoutError: If the timeout expires before the final status.
+            HTTPError: With a PAT, if Snowflake refuses the cancel.
+            snowflake.connector.errors.Error: The same, with a connection profile.
         """
         _require_query_id(operation)
-        self._send(
-            "POST",
-            f"{self.base_url}/api/v2/statements/{operation}/cancel",
-            explain_database=False,
-        )
+        if self._auth_provider is not None:
+            self._sql_rows(f"SELECT SYSTEM$CANCEL_QUERY('{operation}')")
+        else:
+            self._send(
+                "POST",
+                f"{self.base_url}/api/v2/statements/{operation}/cancel",
+                explain_database=False,
+            )
         return self.wait_for_registration(operation, timeout=timeout)
 
     def _sql_rows(self, statement: str, *, retry_on=_is_transient) -> list[dict[str, Any]]:
-        """Run one SQL statement in this client's database and schema; return its rows.
+        """Run one SQL statement and return its rows.
 
+        A PAT client sends it to the SQL API in this client's database and schema.
         A statement still running when the SQL API answers comes back as 202 with
         its handle. Its status is then read until it ends, for up to poll_timeout,
         so an empty result always means a finished statement. A large result comes
         in pages (partitions), and every page is read.
 
+        A profile client runs it on its Connector session instead: see
+        :meth:`_session_sql_rows`.
+
         Args:
             statement: The SQL statement.
-            retry_on: Which failures resend the statement. A statement that changes
+            retry_on: Which SQL API failures resend the statement. A statement that changes
                 something passes ``_is_connect_error``, so it is resent only when
                 the first one never reached Snowflake.
 
@@ -4696,9 +4722,13 @@ class CortexTrainingClient:
             The statement's rows, as dictionaries keyed by lower-case column name.
 
         Raises:
-            TimeoutError: If the statement is still running after poll_timeout.
+            TimeoutError: If the statement is still running after poll_timeout (with a
+                profile, poll_timeout or 60 seconds, whichever is shorter).
             ValueError: If an answer has no valid statement handle where one is needed.
+            snowflake.connector.errors.Error: With a profile, if the statement fails.
         """
+        if self._auth_provider is not None:
+            return self._session_sql_rows(statement)
         resp = self._send(
             "POST",
             f"{self.base_url}/api/v2/statements",
@@ -4737,6 +4767,48 @@ class CortexTrainingClient:
                 )
                 rows.extend(resp.json().get("data") or [])
         return [dict(zip(columns, row)) for row in rows]
+
+    def _session_sql_rows(self, statement: str) -> list[dict[str, Any]]:
+        """Run one SQL statement on the profile's Connector session and return its rows.
+
+        The SQL API rejects a profile's session token, so the statement runs on the
+        session itself. That session may be in another database or schema, so the
+        statement should name them. The session is locked while a statement runs, so
+        one still running after poll_timeout, or after 60 seconds, whichever is
+        shorter, is cancelled. An expired session signs in again once and the
+        statement is run again, as for API calls.
+
+        Returns:
+            The statement's rows, as dictionaries keyed by lower-case column name.
+
+        Raises:
+            TimeoutError: If the statement was cancelled for running too long. A
+                statement that changes something may have taken effect.
+            snowflake.connector.errors.Error: If the statement fails.
+        """
+        from snowflake.connector.errors import Error as ConnectorError
+
+        auth = self._auth_provider
+        timeout = min(_database_setup.SESSION_STATEMENT_TIMEOUT_SECONDS, math.ceil(self.poll_timeout))
+        token = auth.get_token()
+        try:
+            try:
+                return _database_setup.run_on_session(auth, statement, timeout=timeout)
+            except ConnectorError as exc:
+                # Snowflake refused the statement before running it, so even a DROP is safe to rerun.
+                if _registry.error_code(exc) not in _errors.SESSION_EXPIRED_CODES:
+                    raise
+            auth.refresh(token)
+            return _database_setup.run_on_session(auth, statement, timeout=timeout)
+        except ConnectorError as exc:
+            # The Connector's own timeout, not a cancel from elsewhere, says "due to a timeout".
+            if _registry.error_code(exc) == _registry.CANCELLED_ERROR_CODE and "due to a timeout" in str(exc):
+                raise TimeoutError(
+                    f"statement did not finish within {timeout}s, the limit for a statement on a "
+                    "profile's session, so it was cancelled; if it changes something, it may "
+                    "have taken effect"
+                ) from exc
+            raise
 
     def _model_version_spec(self, connection: Any, model: str, version: str) -> dict[str, Any]:
         """Read ``kind`` and ``base_model`` from one version's ``model/model.yaml``."""
@@ -4778,13 +4850,18 @@ class CortexTrainingClient:
 
         Raises:
             ValueError: If kind is neither FULL nor LORA.
+            HTTPError: With a PAT, if Snowflake refuses a SHOW statement.
+            snowflake.connector.errors.Error: The same, with a connection profile.
         """
         wanted_kind = kind.upper() if kind else None
         if wanted_kind is not None and wanted_kind not in _registry.KINDS:
             raise ValueError(f"kind must be one of {', '.join(_registry.KINDS)}")
         models = [
             row
-            for row in self._sql_rows("SHOW MODELS IN SCHEMA")
+            for row in self._sql_rows(
+                f"SHOW MODELS IN SCHEMA {_registry.sql_name_part(self.database)}."
+                f"{_registry.sql_name_part(self.schema)}"
+            )
             if str(row.get("model_type", "")).upper() == _registry.MODEL_TYPE_CORTEX_TRAINING
         ]
         found: list[dict[str, Any]] = []
@@ -4792,7 +4869,9 @@ class CortexTrainingClient:
         try:
             for model in models:
                 name = model.get("name")
-                for version in self._sql_rows(f"SHOW VERSIONS IN MODEL {_sql_identifier(name)}"):
+                for version in self._sql_rows(
+                    f"SHOW VERSIONS IN MODEL {self._sql_model_name(_sql_identifier(name))}"
+                ):
                     metadata = _registry.version_metadata(version.get("metadata"))
                     if job_id is not None and metadata.get(_registry.METADATA_SOURCE_JOB) != job_id:
                         continue
@@ -4907,9 +4986,15 @@ class CortexTrainingClient:
         Raises:
             ValueError: If the model doesn't exist or is not a Cortex Training
                 model; only Cortex Training models are dropped.
-            HTTPError: If Snowflake refuses the drop for another reason, such as
-                dropping a model's only version.
+            HTTPError: With a PAT, if Snowflake refuses the drop for another
+                reason, such as dropping a model's only version.
+            snowflake.connector.errors.Error: The same, with a connection
+                profile: a ProgrammingError, such as for error 092958.
+            TimeoutError: If the drop didn't finish in time. It may still have
+                taken effect: list the model to check.
         """
+        from snowflake.connector.errors import Error as ConnectorError
+
         model = self._sql_model_name(_registry.require_model_name(model))
         if version is not None:
             version = _registry.require_version_name(version)
@@ -4935,8 +5020,8 @@ class CortexTrainingClient:
         try:
             # A drop that timed out may have worked, so it is resent only if it never arrived.
             self._sql_rows(statement, retry_on=_is_connect_error)
-        except requests.HTTPError as exc:
-            if _response_error_code(exc.response) != _registry.MODEL_DEPLOYMENT_IN_USE_ERROR_CODE:
+        except (requests.HTTPError, ConnectorError) as exc:
+            if _sql_error_code(exc) != _registry.MODEL_DEPLOYMENT_IN_USE_ERROR_CODE:
                 raise
             result[_registry.OUT_DROPPED] = False
             result[_registry.OUT_WARNING] = in_use_warning
@@ -4958,6 +5043,10 @@ class CortexTrainingClient:
 
         Returns:
             The matching version name, or None if no version matches.
+
+        Raises:
+            HTTPError: With a PAT, if Snowflake refuses SHOW VERSIONS.
+            snowflake.connector.errors.Error: The same, with a connection profile.
         """
         model = self._sql_model_name(_registry.require_model_name(model))
         for row in self._sql_rows(f"SHOW VERSIONS IN MODEL {model}"):
@@ -5159,7 +5248,7 @@ class CortexTrainingClient:
             params = {"page_token": token}
 
     def _deployment_record_metadata(
-        self, record: dict[str, Any], *, include_endpoint: bool = False
+        self, record: dict[str, Any], *, include_endpoint: bool = False, engine_options: bool = False
     ) -> dict[str, Any]:
         """Render a deployments response, preserving the stored name and public model spelling."""
         if not isinstance(record, dict):
@@ -5170,6 +5259,7 @@ class CortexTrainingClient:
             record,
             deployment_id,
             base_url=self.model_deployment_base_url if include_endpoint else None,
+            engine_options=engine_options,
         )
         if record.get("class") != metadata[OUT_DEPLOYMENT_CLASS]:
             raise ValueError("invalid deployment record: inconsistent deployment class")
@@ -5254,7 +5344,6 @@ class CortexTrainingClient:
                 deployments.append(metadata)
         return deployments
 
-    @_model_deployment_named_operation
     def get_model_deployment(self, deployment_id: str) -> dict[str, Any]:
         """Return the metadata for one deployment.
 
@@ -5279,12 +5368,21 @@ class CortexTrainingClient:
             RuntimeError: If a request fails, including when the deployment isn't found. The
                 message keeps the service's error code and message.
         """
+        return self._read_model_deployment(deployment_id, engine_options=False)
+
+    @_model_deployment_named_operation
+    def _read_model_deployment(self, deployment_id: str, *, engine_options: bool) -> dict[str, Any]:
         record = self._read_deployment_record(deployment_id)
         if record is not None:
-            return self._deployment_record_metadata(record, include_endpoint=True)
+            return self._deployment_record_metadata(
+                record, include_endpoint=True, engine_options=engine_options
+            )
         job = self._get_model_deployment_job(_job_id_from_deployment_id(deployment_id))
         return _model_deployment_metadata(
-            job, deployment_id, base_url=self.model_deployment_base_url
+            job,
+            deployment_id,
+            base_url=self.model_deployment_base_url,
+            engine_options=engine_options,
         )
 
     def describe_model_deployment(self, deployment_id: str) -> dict[str, Any]:
@@ -5293,10 +5391,11 @@ class CortexTrainingClient:
         The configuration is grouped under `spec`, with the same `deployment`, `source`, and
         `inference` fields as the create spec. It's a read view, so it isn't guaranteed to be
         valid input for `create_model_deployment`. The stored deployment name, when available,
-        is included under `spec.deployment.name`. `spec.deployment.gpu_type` is `None` when the
-        service doesn't report the hardware, and `failure` is present only when the service
-        gives a reason. A `PRODUCTION` deployment has no `base_url`, since it's called through
-        an AI Gateway. When its name is available,
+        is included under `spec.deployment.name`. `spec.inference.vllm_config` holds the engine
+        options as the service stored them, and is left out when none were stored.
+        `spec.deployment.gpu_type` is `None` when the service doesn't report the hardware, and
+        `failure` is present only when the service gives a reason. A `PRODUCTION` deployment has
+        no `base_url`, since it's called through an AI Gateway. When its name is available,
         `model` is its fully qualified name, and while the deployment can serve, `note` says
         how to call it. Both are left out when its name isn't available.
 
@@ -5312,7 +5411,7 @@ class CortexTrainingClient:
             RuntimeError: If a request fails, including when the deployment isn't found. The
                 message keeps the service's error code and message.
         """
-        metadata = self.get_model_deployment(deployment_id)
+        metadata = self._read_model_deployment(deployment_id, engine_options=True)
         return _model_deployment_description(
             metadata,
             database=self.database,
