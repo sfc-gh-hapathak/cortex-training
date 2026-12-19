@@ -31,7 +31,7 @@ from cortex_training.model_input import ImageChunk
 from cortex_training.model_input import ModelInput
 from cortex_training.model_input import VideoChunk
 from recipes import inkling_chat
-from recipes.sft_quickstart.captain_inkling.train import INKLING_2_SMALL
+from recipes.sft_quickstart.inkling_sft.train import INKLING_2_SMALL
 from recipes.sft_quickstart.video_inkling import clips
 from recipes.sft_quickstart.video_inkling.task import VideoInklingTask
 from recipes.sft_quickstart.video_inkling.task import frame_block

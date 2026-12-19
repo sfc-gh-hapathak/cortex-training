@@ -2,7 +2,7 @@
 
 LoRA SFT of Inkling 2 Small (`thinkingmachines/Inkling-2-Small-MXFP8`) on short generated clips of coloured shapes,
 on the shared SFT loop in [`runner.py`](../runner.py), with the job and checks of
-[`../captain_inkling/`](../captain_inkling/README.md).
+[`../inkling_sft/`](../inkling_sft/README.md).
 
 Experimental: the clips, rows, loss masks, job bodies and the evaluation's prompts are checked offline
 (`tests/test_video_inkling.py`, with Inkling 2 Small's chat template and token ids), but no run on the service has
@@ -126,5 +126,5 @@ them with each row's reply to `log_path/metrics.json`.
   unvalidated, in both contexts.
 - That sampling places a video chunk where an image part's marker goes (role token, frames, `<|end_message|>`), as
   the rows assume; `mode=video` and the MP4 encoding have not been run.
-- That captain_inkling's step layout matches the job's on a live run.
+- That inkling_sft's step layout matches the job's on a live run.
 - Whether the shapes' answers are learnable from 40x40-tile frames at these sizes.

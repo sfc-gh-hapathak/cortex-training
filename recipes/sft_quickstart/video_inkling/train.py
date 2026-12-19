@@ -5,8 +5,8 @@ from typing import Any
 
 import chz
 from recipes.inkling_image_tag import check_inkling_image_tag
-from recipes.sft_quickstart.captain_inkling.task import DEFAULT_MAX_TOKENS_PER_MB
-from recipes.sft_quickstart.captain_inkling.train import INKLING_2_SMALL
+from recipes.sft_quickstart.inkling_sft.task import DEFAULT_MAX_TOKENS_PER_MB
+from recipes.sft_quickstart.inkling_sft.train import INKLING_2_SMALL
 from recipes.sft_quickstart.runner import job_body
 from recipes.sft_quickstart.runner import train
 from recipes.sft_quickstart.video_inkling.task import VideoInklingTask

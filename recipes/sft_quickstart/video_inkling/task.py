@@ -28,8 +28,8 @@ from typing import Any
 
 import datasets
 from recipes import inkling_chat
-from recipes.sft_quickstart.captain_inkling import task as captain
-from recipes.sft_quickstart.captain_inkling.task import RowRefused
+from recipes.sft_quickstart.inkling_sft import task as inkling_sft
+from recipes.sft_quickstart.inkling_sft.task import RowRefused
 from recipes.sft_quickstart.video_inkling import clips
 from recipes.utils import RowMedia
 from recipes.utils import TrainSequence
@@ -85,10 +85,10 @@ class VideoInklingTask:
     # The template's thinking effort, the same for every row.
     reasoning_effort: str = "none"
     # The job's sequence-parallel size, data-parallel size (n_gpus // sp_size) and micro-batch token budget
-    # (mb_spec.max_tokens_per_mb): captain_inkling's step rule packs a step's rows into calls with them.
+    # (mb_spec.max_tokens_per_mb): inkling_sft's step rule packs a step's rows into calls with them.
     sp_size: int = 1
     dp_size: int = 1
-    max_tokens_per_mb: int = captain.DEFAULT_MAX_TOKENS_PER_MB
+    max_tokens_per_mb: int = inkling_sft.DEFAULT_MAX_TOKENS_PER_MB
     num_frames: int = NUM_FRAMES
     name: str = "video-inkling"
     _rows: list[dict] | None = field(default=None, init=False, repr=False)
@@ -114,7 +114,9 @@ class VideoInklingTask:
         """The clips CLI's rows from ``data``, else the train split's first ``train_clips`` clips' rows."""
         if self._rows is None:
             self._rows = (
-                captain.load_rows(self.data) if self.data is not None else clips.split_rows("train", self.train_clips)
+                inkling_sft.load_rows(self.data)
+                if self.data is not None
+                else clips.split_rows("train", self.train_clips)
             )
         return self._rows
 
@@ -145,7 +147,7 @@ class VideoInklingTask:
             return self._encode(row, max_seq_len=max_seq_len)
         except _ROW_ERRORS as error:
             reason = str(error) if type(error) is ValueError else f"{type(error).__name__}: {error}"
-            raise RowRefused(f"{captain.row_name(row, index)}: {reason}") from None
+            raise RowRefused(f"{inkling_sft.row_name(row, index)}: {reason}") from None
 
     def _encode(self, row: dict, *, max_seq_len: int) -> TrainSequence:
         messages = row_messages(row)
@@ -159,7 +161,7 @@ class VideoInklingTask:
         )
         if len(ids) > max_seq_len:
             raise ValueError(f"encodes to {len(ids)} tokens, more than the job's max_seq_len={max_seq_len}")
-        spans = captain.assistant_spans(ids)
+        spans = inkling_sft.assistant_spans(ids)
         if len(spans) != 1:
             raise ValueError(f"renders {len(spans)} assistant spans, not 1")
         start, end = spans[0]

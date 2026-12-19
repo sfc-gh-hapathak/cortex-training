@@ -5,7 +5,7 @@
 mask, the job, refused rows, and the held-out evaluation.
 
 Rows render with the reduced Inkling 2 Small tokenizer in tests/fixtures/inkling-2-small-tokenizer and the vendored
-chat template tests/fixtures/chat_templates/inkling-2-small.jinja, the ones the CaPtain Inkling tests use (real special
+chat template tests/fixtures/chat_templates/inkling-2-small.jinja, the ones tests/test_inkling_sft.py uses (real special
 tokens and ids; byte tokens for any other text).
 """
 
@@ -26,7 +26,7 @@ import numpy as np  # noqa: E402
 from cortex_training import media  # noqa: E402
 from recipes import inkling_chat  # noqa: E402
 from recipes.inkling_image_tag import QWEN_IMAGE_TAG  # noqa: E402
-from recipes.sft_quickstart.captain_inkling import task as captain  # noqa: E402
+from recipes.sft_quickstart.inkling_sft import task as inkling_sft  # noqa: E402
 from recipes.sft_quickstart.runner import collate_sequences  # noqa: E402
 from recipes.sft_quickstart.runner import job_body  # noqa: E402
 from recipes.sft_quickstart.video_inkling import clips  # noqa: E402
@@ -355,7 +355,7 @@ class TestRefusals:
     def test_the_catalog_layout_keeps_the_examples_own_rows(self, tokenizer):
         task = video_train.make_task(video_train.Config(tokenizer=str(TOKENIZER), train_clips=3))
         task._tokenizer = tokenizer
-        assert (task.sp_size, task.dp_size, task.max_tokens_per_mb) == (8, 4, captain.DEFAULT_MAX_TOKENS_PER_MB)
+        assert (task.sp_size, task.dp_size, task.max_tokens_per_mb) == (8, 4, inkling_sft.DEFAULT_MAX_TOKENS_PER_MB)
         task.preflight(n_train=12, max_seq_len=65536, train_batch_size=4)
 
     def test_a_step_whose_frames_cross_a_window_is_not_refused(self, tokenizer):
@@ -364,7 +364,7 @@ class TestRefusals:
         task = _task(tokenizer, train_clips=2, sp_size=8, dp_size=1, max_tokens_per_mb=64)
         ids = task.encode(0, max_seq_len=65536).input_ids
         width = -(-len(ids) // 8)
-        assert any(start // width != (end - 1) // width for start, end in captain.image_runs(ids))
+        assert any(start // width != (end - 1) // width for start, end in inkling_sft.image_runs(ids))
         task.preflight(n_train=8, max_seq_len=65536, train_batch_size=4)
 
     def test_more_frames_than_sampling_takes_is_refused(self, tokenizer):
