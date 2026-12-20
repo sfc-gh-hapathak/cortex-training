@@ -1076,12 +1076,84 @@ def test_engine_options_are_sent_with_sizes_that_fill_gpus_per_replica(vllm_conf
         ({"tensor_parallel_size": True}, "inference.vllm_config.tensor_parallel_size must be a positive integer"),
         ({"max_model_len": 4096}, "inference.vllm_config.max_model_len 4096 must equal inference.max_seq_len 8192"),
         ({"max_model_len": "8192"}, "inference.vllm_config.max_model_len must be a positive integer"),
-        ({"extra_env": {"A": "1"}}, "inference.vllm_config.extra_env is not supported for model deployments"),
     ],
 )
 def test_engine_options_that_contradict_the_spec_are_refused(vllm_config, error):
     with pytest.raises(ValueError, match=re.escape(error)):
         engine_spec(vllm_config)
+
+
+@pytest.mark.parametrize(
+    ("extra_env", "error"),
+    [
+        ("MY_FLAG=1", "inference.vllm_config.extra_env must be an object"),
+        (["MY_FLAG"], "inference.vllm_config.extra_env must be an object"),
+        (None, "inference.vllm_config.extra_env must be an object"),
+        ({"MY_FLAG": 1}, "inference.vllm_config.extra_env.MY_FLAG must be a string"),
+        ({"MY_FLAG": 1.5}, "inference.vllm_config.extra_env.MY_FLAG must be a string"),
+        ({"MY_FLAG": True}, "inference.vllm_config.extra_env.MY_FLAG must be a string"),
+        ({"MY_FLAG": None}, "inference.vllm_config.extra_env.MY_FLAG must be a string"),
+        ({"MY_FLAG": {"a": "1"}}, "inference.vllm_config.extra_env.MY_FLAG must be a string"),
+        ({"OK": "1", "MY_FLAG": 0}, "inference.vllm_config.extra_env.MY_FLAG must be a string"),
+        ({"": "1"}, "inference.vllm_config.extra_env names must be non-empty strings"),
+        ({1: "1"}, "inference.vllm_config.extra_env names must be non-empty strings"),
+    ],
+)
+def test_malformed_extra_env_is_refused(extra_env, error):
+    with pytest.raises(ValueError, match=re.escape(error)):
+        engine_spec({"extra_env": extra_env})
+
+
+@pytest.mark.parametrize("extra_env", [{}, {"MY_FLAG": "1"}, {"MY_FLAG": ""}, {"a": "x", "B_2": "y z"}])
+def test_extra_env_of_strings_is_accepted_and_sent_unchanged(extra_env):
+    spec = engine_spec({"extra_env": extra_env})
+    assert spec._to_deployments_body()["inference"]["vllm_config"] == {
+        "extra_env": extra_env,
+        "tensor_parallel_size": 4,
+        "max_model_len": 8192,
+    }
+    assert spec.to_public_spec()["inference"]["vllm_config"]["extra_env"] == extra_env
+
+
+def test_create_posts_extra_env_with_the_other_engine_options():
+    instance = posting_client()
+    value = deployment_spec(gpus=4)
+    value["inference"]["vllm_config"] = {
+        "extra_env": {"MY_FLAG": "1"},
+        "tensor_parallel_size": 4,
+        "speculative_config": {"method": "dflash", "num_speculative_tokens": 15},
+    }
+
+    instance.create_model_deployment(value)
+
+    assert instance._session.post.call_args.kwargs["json"]["inference"] == {
+        "max_seq_len": 8192,
+        "vllm_config": {
+            "extra_env": {"MY_FLAG": "1"},
+            "tensor_parallel_size": 4,
+            "speculative_config": {"method": "dflash", "num_speculative_tokens": 15},
+            "max_model_len": 8192,
+        },
+    }
+
+
+def test_extra_env_is_copied_not_shared():
+    raw = {"MY_FLAG": "1"}
+    spec = engine_spec({"extra_env": raw})
+    raw["MY_FLAG"] = "changed"
+    spec._to_deployments_body()["inference"]["vllm_config"]["extra_env"]["MY_FLAG"] = "changed"
+    assert spec.vllm_config["extra_env"] == {"MY_FLAG": "1"}
+
+
+@pytest.mark.parametrize("extra_env", [{"MY_FLAG": "1"}, {"MY_FLAG": 1}, "not an object", {}])
+def test_reading_a_deployment_that_stores_extra_env_tolerates_it(extra_env):
+    job = marked_job()
+    job["sub_jobs"][0]["inference_config"]["vllm_config"]["extra_env"] = extra_env
+
+    metadata = client_module._model_deployment_metadata(job, DEPLOYMENT_ID, engine_options=True)
+
+    assert (metadata["replicas"], metadata["gpus_per_replica"]) == (3, 2)
+    assert metadata["vllm_config"]["extra_env"] == extra_env
 
 
 def test_inference_still_refuses_unknown_keys():

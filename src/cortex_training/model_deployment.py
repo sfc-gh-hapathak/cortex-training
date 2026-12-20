@@ -102,7 +102,8 @@ WIRE_VLLM_CONFIG = "vllm_config"
 WIRE_TENSOR_PARALLEL_SIZE = "tensor_parallel_size"
 WIRE_PIPELINE_PARALLEL_SIZE = "pipeline_parallel_size"
 WIRE_MAX_MODEL_LEN = "max_model_len"
-# Not supported for deployments yet: it would set environment variables on the GPU workers.
+# Engine environment variables, an object of strings. The client checks its shape; the
+# server decides which names and values it accepts.
 VLLM_CONFIG_EXTRA_ENV = "extra_env"
 WIRE_SOURCE_CHECKPOINT_INFO = "source_checkpoint_info"
 WIRE_SOURCE_JOB_ID = "source_job_id"
@@ -283,6 +284,8 @@ class ModelDeploymentSpec:
         vllm_config: Engine options sent with the deployment, or `None`. When it sets
             `tensor_parallel_size` or `pipeline_parallel_size`, their product (the other 1
             if unset) is `gpus_per_replica`; its `max_model_len`, if set, is `max_seq_len`.
+            Its `extra_env`, if set, is an object of engine environment variables with
+            string values.
         debug: Internal directives sent as the request's `debug`, or `None`. The server
             refuses them unless they're enabled for the account.
     """
@@ -336,7 +339,8 @@ class ModelDeploymentSpec:
                 engine options. If it sets `tensor_parallel_size` or `pipeline_parallel_size`,
                 their product (the other 1 if unset) must equal `gpus_per_replica`; if it sets
                 neither, `tensor_parallel_size` is `gpus_per_replica`. Its `max_model_len`, if
-                set, must equal `max_seq_len`.
+                set, must equal `max_seq_len`. Its `extra_env`, if set, must be an object of
+                strings, such as `{"MY_FLAG": "1"}`; the server decides which names it accepts.
 
         Returns:
             The validated spec.
@@ -690,23 +694,36 @@ def _debug_options(value: Any) -> dict[str, dict[str, str]]:
     return copy.deepcopy(value)
 
 
+def _check_extra_env(value: Any, *, location: str) -> None:
+    """Check that ``extra_env`` is an object of strings with non-empty names (raises ValueError)."""
+    if not isinstance(value, dict):
+        raise ValueError(f"{location} must be an object")
+    for name, setting in value.items():
+        if not isinstance(name, str) or not name:
+            raise ValueError(f"{location} names must be non-empty strings")
+        if not isinstance(setting, str):
+            raise ValueError(f"{location}.{name} must be a string")
+
+
 def _engine_options(value: Any, *, gpus_per_replica: int, max_seq_len: int) -> dict[str, Any]:
     """Check ``inference.vllm_config`` against the spec's sizes.
 
-    The server checks the other options; only the client knows ``gpus_per_replica``.
+    The server checks the other options; only the client knows ``gpus_per_replica``. The
+    client checks only the shape of ``extra_env``: the server decides which names it accepts.
 
     Returns:
         A copy of `value`.
 
     Raises:
-        ValueError: If `value` isn't an object, sets `extra_env`, a size isn't a positive
-            integer, or the sizes contradict `gpus_per_replica` or `max_seq_len`.
+        ValueError: If `value` isn't an object, `extra_env` isn't an object of strings with
+            non-empty names, a size isn't a positive integer, or the sizes contradict
+            `gpus_per_replica` or `max_seq_len`.
     """
     location = f"{SPEC_INFERENCE}.{INFERENCE_VLLM_CONFIG}"
     if not isinstance(value, dict):
         raise ValueError(f"{location} must be an object")
     if VLLM_CONFIG_EXTRA_ENV in value:
-        raise ValueError(f"{location}.{VLLM_CONFIG_EXTRA_ENV} is not supported for model deployments")
+        _check_extra_env(value[VLLM_CONFIG_EXTRA_ENV], location=f"{location}.{VLLM_CONFIG_EXTRA_ENV}")
     sizes = {}
     for key in (WIRE_TENSOR_PARALLEL_SIZE, WIRE_PIPELINE_PARALLEL_SIZE, WIRE_MAX_MODEL_LEN):
         if key in value:

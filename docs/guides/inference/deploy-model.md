@@ -445,8 +445,13 @@ Other vLLM options go in by name, such as `reasoning_parser`,
                 "extra_engine_kwargs": {"seed": 0}}
 ```
 
-The service checks these options and refuses one it doesn't accept when you
-create the deployment. `describe` shows the engine options as the service
+`extra_env` sets environment variables for the engine. It is an object whose
+names are non-empty strings and whose values are strings, for example
+`"extra_env": {"MY_FLAG": "1"}`. A number or boolean value is refused, so
+write `"1"`, not `1`.
+
+The service checks these options, including which `extra_env` names it
+accepts, and refuses one it doesn't accept when you create the deployment. `describe` shows the engine options as the service
 stored them, including the sizes filled in at create; `list` doesn't show them.
 
 ## Reference
