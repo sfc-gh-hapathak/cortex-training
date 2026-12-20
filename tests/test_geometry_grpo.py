@@ -452,3 +452,31 @@ def test_other_runs_keep_their_weight_sync_format(monkeypatch, model, lora, weig
     config = _main_config(monkeypatch, model=model, lora=lora, weight_sync_format=weight_sync_format)
 
     assert config.weight_sync_format == weight_sync_format
+
+
+def test_evaluate_geometry3k_takes_the_examples_inkling_prompts_without_a_renderer(monkeypatch):
+    """recipes.inference.evaluate's geometry3k task scores the example's own prompts: for Inkling 2, with no
+    non-thinking renderer in tinker-cookbook, its template's prompts with sampling stopping on its eos."""
+    from recipes.inference import evaluate
+    from recipes.rl_quickstart import runner
+
+    tokenizer = vendored_inkling_tokenizer()
+    problem = geometry.GeometryProblem(_png(100, 81), "png", "Find x.", "48")
+
+    def no_renderer(model, renderer_name=None):
+        raise ValueError("tinker_cookbook has no disable-thinking renderer")
+
+    monkeypatch.setattr(runner, "build_renderer", no_renderer)
+    monkeypatch.setattr(runner, "load_tokenizer", lambda model: tokenizer)
+    monkeypatch.setattr(geometry.GeometryTask, "tokenizer", tokenizer)
+    monkeypatch.setattr(geometry.GeometryTask, "load", lambda self, *, seed: SimpleNamespace(train=[], test=[(problem, "48")]))
+
+    evaluator = evaluate._geometry3k_evaluator(
+        geometry_train.INKLING_2_SMALL, renderer_name=None, max_examples=1, max_tokens=8, temperature=0.0, top_p=1.0
+    )
+
+    assert evaluator.prompts == [_inkling_task(tokenizer).model_input(problem)]
+    assert evaluator.answers == ["48"]
+    assert evaluator.sampling_params == {
+        "max_tokens": 8, "temperature": 0.0, "top_p": 1.0, "stop_token_ids": [int(tokenizer.eos_token_id)]
+    }  # fmt: skip

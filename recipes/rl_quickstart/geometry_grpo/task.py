@@ -265,6 +265,7 @@ class GeometryTask:
     evaluation_name: str = "Geometry3K (test split)"
     # The prompts come from the model's processor or chat template, not from a tinker-cookbook renderer.
     builds_own_prompts: ClassVar[bool] = True
+    evaluate_task: ClassVar[str] = "geometry3k"
 
     def __post_init__(self) -> None:
         if self.media_preprocessing not in MEDIA_PREPROCESSING:

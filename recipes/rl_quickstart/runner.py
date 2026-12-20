@@ -140,6 +140,8 @@ class Task(Protocol):
     # True for a task whose build_prompt and make_evaluator do not use the renderer; only such a task
     # runs on a model tinker-cookbook has no renderer for. A task without the attribute needs the renderer.
     builds_own_prompts: bool = False
+    # recipes.inference.evaluate's task for this task's held-out split (its default, math500, otherwise).
+    evaluate_task: str | None = None
 
     def load(self, *, seed: int): ...
 
@@ -632,6 +634,8 @@ def train(config: Config, task: Task) -> None:
             top_p=config.top_p,
             max_examples=config.n_test,
             renderer_name=config.renderer_name,
+            eval_task=getattr(task, "evaluate_task", None),
+            debug_image_tag=getattr(config, "debug_image_tag", None),
         )
 
     ml_logger.close()

@@ -1315,6 +1315,31 @@ def test_saved_checkpoints_print_a_command_that_serves_the_checkpoint(caplog):
     assert utils.same_adapter(sampling["inference_config"]["peft_config"], body["sub_job_configs"][0]["training_config"]["peft_config"])
 
 
+def test_saved_checkpoints_print_the_eval_task_and_image_tag_the_run_used(caplog):
+    """A Geometry3K run's printed evaluate command names its task and the serving image its diagrams need, and the
+    evaluate entry point reads both back."""
+    import chz
+
+    utils = _import_example("recipes.utils")
+    caplog.set_level("INFO", logger="recipes.utils")
+    utils.log_saved_checkpoints(
+        connection_args="config=conn.json",
+        job_id="job-1",
+        saved={"weights-only": {"checkpoint_id": "cp_1"}},
+        sampling_command="evaluate",
+        job_args={"model": "thinkingmachines/Inkling-2-Small-MXFP8", "context": "standard", "hardware": "h200"},
+        eval_task="geometry3k",
+        debug_image_tag="tag_1",
+    )
+
+    args = _printed_args(caplog.text, "recipes.inference.evaluate")
+    assert (args["task"], args["debug_image_tag"]) == ("geometry3k", "tag_1")
+    config = chz.entrypoint(
+        _import_example("recipes.inference.evaluate").Config, argv=[f"{name}={value}" for name, value in args.items()]
+    )
+    assert (config.task, config.debug_image_tag, config.checkpoint_id) == ("geometry3k", "tag_1", "cp_1")
+
+
 def test_saved_checkpoints_print_an_explicit_job_config_when_no_catalog_file_fits(caplog):
     utils = _import_example("recipes.utils")
     caplog.set_level("INFO", logger="recipes.utils")
