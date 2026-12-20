@@ -15,7 +15,6 @@
 
 """Direct Preference Optimization on chosen/rejected pairs, with the DPO loss computed in this process."""
 
-import contextlib
 import logging
 import math
 import os
@@ -128,8 +127,10 @@ def main(config: Config) -> dict[str, Any]:
     )
 
     client = make_client(config.config, config.connection)
-    with running_job(client, body, job_id=config.job_id) as job_id, contextlib.ExitStack() as stack:
-        ml_logger = stack.enter_context(contextlib.closing(setup_logging(config, client=client, job_id=job_id)))
+    with (
+        running_job(client, body, job_id=config.job_id) as job_id,
+        setup_logging(config, client=client, job_id=job_id) as ml_logger,
+    ):
         # The reference is the model before any update, so score every pair now.
         start_time = time.time()
         used_train = train_items[: min(total_steps, steps_per_epoch) * step_items]

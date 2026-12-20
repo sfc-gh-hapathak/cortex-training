@@ -12,7 +12,6 @@ target and measures the served acceptance length (see ``recipes.dflash2.evaluate
 
 from __future__ import annotations
 
-import contextlib
 import logging
 import math
 import random
@@ -203,8 +202,10 @@ def train(config: Config) -> dict[str, Any]:
 
     client = make_client(config.config, config.connection)
     saved: dict[str, Any] = {}
-    with running_job(client, body, job_id=config.job_id) as job_id, contextlib.ExitStack() as stack:
-        ml_logger = stack.enter_context(contextlib.closing(setup_logging(config, client=client, job_id=job_id)))
+    with (
+        running_job(client, body, job_id=config.job_id) as job_id,
+        setup_logging(config, client=client, job_id=job_id) as ml_logger,
+    ):
         for step in range(total_steps):
             started = time.time()
             lr = learning_rate(

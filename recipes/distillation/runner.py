@@ -18,7 +18,6 @@ comparison.
 
 from __future__ import annotations
 
-import contextlib
 import json
 import logging
 import math
@@ -577,11 +576,13 @@ def _train(config: Config, task: Task) -> None:
         "teacher": config.teacher_job_id,
         "judge": config.judge_job_id,
     }
-    with running_jobs(client, bodies, attach) as job_ids, contextlib.ExitStack() as stack:
+    with (
+        running_jobs(client, bodies, attach) as job_ids,
+        setup_logging(config, client=client, job_id=job_ids["student"]) as ml_logger,
+    ):
         student_job = job_ids["student"]
         teacher_job = job_ids.get("teacher")
         judge_job = job_ids.get("judge") or config.judge_job_id or teacher_job
-        ml_logger = stack.enter_context(contextlib.closing(setup_logging(config, client=client, job_id=student_job)))
         history: list[dict[str, float]] = []
 
         def evaluate(step: int) -> dict[str, float]:

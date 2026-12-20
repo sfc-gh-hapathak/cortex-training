@@ -181,6 +181,12 @@ class _CompositeLogger:
     def __exit__(self, *_exc: Any) -> None:
         self.close()
 
+    def __getattr__(self, name: str) -> Any:
+        loggers = self.__dict__.get("_loggers")
+        if loggers:
+            return getattr(loggers[0], name)
+        raise AttributeError(f"{type(self).__name__!r} object has no attribute {name!r}")
+
     def log_metrics(self, metrics: dict[str, float], step: int = 0, **kwargs: Any) -> None:
         for lg in self._loggers:
             lg.log_metrics(metrics=metrics, step=step, **kwargs)
@@ -203,14 +209,15 @@ def setup_logging(
     client: Any | None = None,
     job_id: str | None = None,
     session: Any | None = None,
-) -> Any:
+) -> _CompositeLogger:
     """Create a training-metrics logger, optionally with Snowflake experiment tracking.
 
-    When ``config.sf_tracking`` is true (with ``client`` and ``job_id``), the
-    Snowflake experiment logger uses ``session`` if provided, otherwise reuses
-    the process's active Snowpark session, and only opens a new session via
-    ``client.create_snowpark_session()`` when no session is active. Only a
-    session created here is closed by the returned logger's ``close()``.
+    The returned logger supports ``with setup_logging(...) as ml_logger:`` as well
+    as calling ``close()`` directly. When ``config.sf_tracking`` is true (with
+    ``client`` and ``job_id``), the Snowflake experiment logger uses ``session``
+    if provided, otherwise reuses the process's active Snowpark session, and only
+    opens a new session via ``client.create_snowpark_session()`` when no session
+    is active. Only a session created here is closed on exit / ``close()``.
     """
     from tinker_cookbook.utils import ml_log
 
@@ -222,7 +229,7 @@ def setup_logging(
         do_configure_logging_module=True,
     )
     if not getattr(config, "sf_tracking", False) or client is None or job_id is None:
-        return ml_logger
+        return _CompositeLogger([ml_logger])
 
     sf_logger: SnowflakeExperimentLogger | None = None
     try:

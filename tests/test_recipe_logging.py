@@ -64,6 +64,9 @@ class FakeMlLogger:
     def log_metrics(self, metrics: dict[str, float], step: int = 0, **kwargs: Any) -> None:
         self.metrics.append((dict(metrics), step))
 
+    def get_logger_url(self) -> str:
+        return "https://example.invalid/run"
+
     def close(self) -> None:
         self.close_count += 1
         if self._fail_close is not None:
@@ -526,9 +529,13 @@ def test_sf_tracking_off_or_incomplete_returns_ml_logger_only(
     fake_tracking_env, sf_tracking, pass_client, job_id
 ):
     client = FakeClient(fake_tracking_env.active_sessions) if pass_client else None
-    lg = setup_logging(_make_config(sf_tracking=sf_tracking), client=client, job_id=job_id)
+    with setup_logging(_make_config(sf_tracking=sf_tracking), client=client, job_id=job_id) as lg:
+        assert isinstance(lg, _CompositeLogger)
+        assert lg.get_logger_url() == "https://example.invalid/run"
+        lg.log_metrics({"loss": 0.25}, step=0)
 
-    assert isinstance(lg, FakeMlLogger)
+    assert fake_tracking_env.ml_loggers[0].metrics == [({"loss": 0.25}, 0)]
+    assert fake_tracking_env.ml_loggers[0].close_count == 1
     assert fake_tracking_env.active_sessions == []
     assert fake_tracking_env.events == []
 
@@ -547,15 +554,16 @@ def test_snowflake_experiment_logger_context_manager_respects_ownership(fake_tra
     assert fake_tracking_env.active_sessions == [borrowed]
 
 
-def test_closing_context_cleans_up_owned_session_on_training_error(fake_tracking_env):
+def test_setup_logging_context_manager_cleans_up_owned_session_on_training_error(fake_tracking_env):
     client = FakeClient(fake_tracking_env.active_sessions)
 
     with pytest.raises(RuntimeError, match="step boom"):
-        with contextlib.closing(setup_logging(_make_config(), client=client, job_id="j1")) as lg:
+        with setup_logging(_make_config(), client=client, job_id="j1") as lg:
             assert isinstance(lg, _CompositeLogger)
             raise RuntimeError("step boom")
 
     assert client.created_sessions[0].close_count == 1
+    assert fake_tracking_env.ml_loggers[0].close_count == 1
     assert fake_tracking_env.active_sessions == []
 
 
@@ -602,10 +610,20 @@ def test_sft_runner_closes_logger_when_training_loop_raises(monkeypatch, tmp_pat
     from recipes.sft_quickstart import runner
 
     closed: list[bool] = []
-    fake_logger = SimpleNamespace(
-        log_metrics=lambda *args, **kwargs: None,
-        close=lambda: closed.append(True),
-    )
+    class _FakeLogger:
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *_exc):
+            self.close()
+
+        def log_metrics(self, *args, **kwargs):
+            pass
+
+        def close(self):
+            closed.append(True)
+
+    fake_logger = _FakeLogger()
 
     @contextlib.contextmanager
     def fake_running_job(client, body, job_id=None):

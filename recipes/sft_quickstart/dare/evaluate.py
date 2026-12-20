@@ -341,7 +341,7 @@ def main(config: Config) -> dict[str, float]:
     predictions.parent.mkdir(parents=True, exist_ok=True)
     predictions.write_text("".join(json.dumps(row, default=str) + "\n" for row in results), encoding="utf-8")
     logger.info("Results: %s", metrics)
-    with contextlib.closing(setup_logging(config)) as ml_logger:
+    with setup_logging(config) as ml_logger:
         ml_logger.log_metrics(metrics, step=0)
     return metrics
 
