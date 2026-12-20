@@ -134,3 +134,29 @@ def test_training_ids_with_tiles_refuses_an_image_in_a_system_or_assistant_messa
     system = [{"role": "system", "content": [{"type": "image", "image": "s.png"}]}] + _file_image_messages()
     with pytest.raises(ValueError, match="message 0: an image in a system message is not supported"):
         ic.training_ids_with_tiles(system, tok, [1, 1, 1])
+
+
+@pytest.mark.parametrize(
+    ("model", "expected"),
+    [
+        ("thinkingmachines/Inkling-2-Small-MXFP8", True),
+        ("/models/inkling2-small", True),
+        ("org/inkling_2_small_finetune", True),
+        ("org/Inkling-1-Base", False),
+        ("Qwen/Qwen3.6-35B-A3B", False),
+    ],
+)
+def test_one_inkling_2_name_check_for_hub_ids_and_directories(model, expected):
+    from recipes.inkling_chat import is_inkling_2
+    from recipes.inkling_image_tag import check_inkling_image_tag
+    from recipes.rl_quickstart import runner
+    from recipes.rl_quickstart.geometry_grpo.task import is_inkling
+
+    assert is_inkling_2(model) is expected
+    # The Geometry3K prompts, the RL runner's renderer fallback and the image-tag refusal all take the same names.
+    assert is_inkling(model) is expected and runner._is_inkling_2(model) is expected
+    if expected:
+        with pytest.raises(ValueError, match="Inkling 2 image support"):
+            check_inkling_image_tag(model, None)
+    else:
+        check_inkling_image_tag(model, None)

@@ -72,7 +72,7 @@ def _image_format(data: bytes) -> str:
 
 
 def is_inkling(model: str) -> bool:
-    return "inkling" in model.lower()
+    return inkling_chat.is_inkling_2(model)
 
 
 def _png(data: bytes) -> bytes:

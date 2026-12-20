@@ -27,6 +27,13 @@ _IMAGE_ROLES = ("user", "tool")
 _PNG_SIGNATURE = b"\x89PNG\r\n\x1a\n"
 
 
+def is_inkling_2(model: str) -> bool:
+    """Whether *model* (a hub id or a directory) names an Inkling 2 checkpoint: ``inkling-2``, ``inkling_2`` or
+    ``inkling2`` in it, any case."""
+    name = str(model).lower().replace("_", "-")
+    return "inkling-2" in name or "inkling2" in name
+
+
 def _png_size(png: bytes) -> tuple[int, int]:
     """``(width, height)`` from the PNG's IHDR chunk."""
     if len(png) < 24 or png[:8] != _PNG_SIGNATURE or png[12:16] != b"IHDR":

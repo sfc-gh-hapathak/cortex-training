@@ -57,7 +57,9 @@ def load_tokenizer(model_name: str):
 
 
 def _is_inkling_2(model_name: str) -> bool:
-    return "inkling-2" in model_name.lower()
+    from recipes.inkling_chat import is_inkling_2
+
+    return is_inkling_2(model_name)
 
 
 def tokenizer_and_stops(model_name: str, renderer_name: str | None, *, builds_own_prompts: bool = False):

@@ -6,6 +6,8 @@ chunks."""
 
 from __future__ import annotations
 
+from recipes.inkling_chat import is_inkling_2
+
 # The Qwen vision examples' serving image (Geometry3K's EXAMPLE_IMAGE_TAG): its server refuses Inkling 2 image
 # chunks.
 QWEN_IMAGE_TAG = "release_20261211_103616_632bd207193"
@@ -14,7 +16,7 @@ QWEN_IMAGE_TAG = "release_20261211_103616_632bd207193"
 def check_inkling_image_tag(model: str, debug_image_tag: str | None) -> None:
     """Refuse an Inkling 2 run that names no image of its own: on ``QWEN_IMAGE_TAG``, whose server refuses
     Inkling 2 image chunks, or on no tag at all. Any other model passes."""
-    if "inkling" not in model.lower():
+    if not is_inkling_2(model):
         return
     if debug_image_tag == QWEN_IMAGE_TAG:
         raise ValueError(
