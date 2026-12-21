@@ -669,6 +669,12 @@ def test_scale_refuses_a_count_below_one_before_sending(replicas):
     instance._session.post.assert_not_called()
 
 
+SCALE_NOT_CONFIRMED = (
+    "The scale of deployment SUPPORT_BOT to 3 replicas was not confirmed. The new count may or may "
+    "not be saved. Check desired_replicas with GET on the deployment, or send the same request again."
+)
+
+
 @pytest.mark.parametrize(
     ("status", "body", "expected"),
     [
@@ -699,9 +705,8 @@ def test_scale_refuses_a_count_below_one_before_sending(replicas):
         ),
         (
             503,
-            {"code": "517604", "message": "Cortex training scaleDeployment failed: zone did not answer"},
-            "model deployment SUPPORT_BOT request failed with HTTP 503 (517604): Cortex training "
-            "scaleDeployment failed: zone did not answer",
+            {"code": "517604", "message": SCALE_NOT_CONFIRMED},
+            f"model deployment SUPPORT_BOT request failed with HTTP 503 (517604): {SCALE_NOT_CONFIRMED}",
         ),
     ],
 )
@@ -729,17 +734,21 @@ def test_scale_errors_hide_the_backing_job_id():
     assert JOB_ID not in str(raised.value).replace(DEPLOYMENT_ID, "")
 
 
-def test_scale_retries_an_unavailable_zone_but_not_a_refusal(monkeypatch):
+@pytest.mark.parametrize("status", [500, 503, 504])
+def test_scale_resends_an_unconfirmed_scale_but_not_a_refusal(monkeypatch, status):
     monkeypatch.setattr(client_module.time, "sleep", lambda *_: None)
     instance = CortexTrainingClient(
         base_url="http://test.local", database="DB", schema="SCH", max_retries=2
     )
     instance._session = MagicMock()
-    unavailable = {"code": "517604", "message": "Cortex training scaleDeployment failed: no answer"}
-    instance._session.post.side_effect = [response(unavailable, 503), empty(202)]
+    not_confirmed = {"code": "517604", "message": SCALE_NOT_CONFIRMED}
+    instance._session.post.side_effect = [response(not_confirmed, status), empty(202)]
 
-    assert instance.scale_model_deployment(NAME, 2)["desired_replicas"] == 2
-    assert instance._session.post.call_count == 2
+    assert instance.scale_model_deployment(NAME, 3)["desired_replicas"] == 3
+    assert [call.kwargs["json"] for call in instance._session.post.call_args_list] == [
+        {"target_replicas": 3},
+        {"target_replicas": 3},
+    ]
 
     refused = {"code": "517604", "message": "Cortex training scaleDeployment failed: over the GPU cap"}
     instance._session.post.reset_mock()
@@ -747,6 +756,29 @@ def test_scale_retries_an_unavailable_zone_but_not_a_refusal(monkeypatch):
 
     with pytest.raises(RuntimeError, match="HTTP 409"):
         instance.scale_model_deployment(NAME, 2)
+    assert instance._session.post.call_count == 1
+
+
+def test_scale_does_not_retry_while_another_scale_is_in_progress(monkeypatch):
+    monkeypatch.setattr(client_module.time, "sleep", lambda *_: None)
+    instance = CortexTrainingClient(
+        base_url="http://test.local", database="DB", schema="SCH", max_retries=2
+    )
+    instance._session = MagicMock()
+    in_progress = {
+        "code": "517604",
+        "message": "Cortex training scaleDeployment failed: A scale is still in progress. "
+        "Try again when it finishes.",
+    }
+    instance._session.post.side_effect = [response(in_progress, 409), empty(202)]
+
+    with pytest.raises(RuntimeError) as raised:
+        instance.scale_model_deployment(NAME, 4)
+
+    assert str(raised.value) == (
+        "model deployment SUPPORT_BOT request failed with HTTP 409 (517604): Cortex training "
+        "scaleDeployment failed: A scale is still in progress. Try again when it finishes."
+    )
     assert instance._session.post.call_count == 1
 
 

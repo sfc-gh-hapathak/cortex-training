@@ -4540,8 +4540,8 @@ safe.
 | 403, code `517600` | The deployments API or deployment scaling isn't enabled for the account | No |
 | 403 | The role can see the deployment's MODEL DEPLOYMENT but lacks `ALTER` on it | No |
 | 404 | No such deployment in the schema, or the role can't see it | Only without the job-not-found code `517601` |
-| 409 | The deployment isn't running, isn't a `PRODUCTION` deployment that can scale, would need more GPUs than the account can use, or can never fit. Nothing changes | No |
-| 503 | The service got no answer in time. Nothing is saved | Yes ([section 3.5](#35-retries)) |
+| 409 | The deployment isn't running, isn't a `PRODUCTION` deployment that can scale, would need more GPUs than the account can use, or can never fit; or another scale is still in progress (try again when it finishes). Nothing changes | No |
+| 500, 503, or 504, code `517604` | The scale wasn't confirmed: the new count might or might not be saved. The client sends the same count again, which is safe. If it still fails, check `desired_replicas` with `get_model_deployment` | Yes ([section 3.5](#35-retries)) |
 
 Every error is shown as in [section 14.7](#147-errors), with the service's
 code and message, which say why. For example:
