@@ -73,9 +73,13 @@ def packet_rows(packet: dict[str, Any], answers: Sequence[str]) -> list[dict[str
     for k, label in enumerate(turn_labels(packet["turns"])):
         if k == 0:
             continue
+        turn = packet["turns"][k]
         rows.append(
             {
                 "id": f"{packet['id']}#t{k + 1}",
+                # Not read by training; kept so results can be broken down by decision type.
+                "boundary": turn.get("boundary"),
+                "hard_continuation": bool(turn.get("hard_continuation")),
                 "messages": [
                     {"role": "system", "content": ROUTER_SYSTEM_PROMPT},
                     {"role": "user", "content": build_qa_text(questions[: k + 1], answers[:k])},
@@ -84,6 +88,13 @@ def packet_rows(packet: dict[str, Any], answers: Sequence[str]) -> list[dict[str
             }
         )
     return rows
+
+
+def decision_type(row: dict[str, Any]) -> str:
+    """``switch:<boundary>`` for a NO row, ``cont:hard`` or ``cont:plain`` for a YES row."""
+    if row["messages"][-1]["content"] == "NO":
+        return f"switch:{row.get('boundary') or 'unknown'}"
+    return "cont:hard" if row.get("hard_continuation") else "cont:plain"
 
 
 def parse_label(text: str) -> str | None:

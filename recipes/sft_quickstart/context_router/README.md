@@ -126,6 +126,14 @@ Hard-label scores are a lower bound on what a calibrated threshold can reach.
 - **`Qwen/Qwen3-4B-Instruct-2507` fails before submitting:** pass
   `renderer_name=qwen3_instruct`.
 
+## Results and experiments
+
+[`results/REPORT.md`](results/REPORT.md) is the technical report for this example: 4 models trained
+full-parameter and with LoRA on internal-data and on TACO synthetic data, scored on a held-out real
+set and on TACO's public benchmark (`locked1`–`locked3`). [`results/BLOG.md`](results/BLOG.md) is the
+companion post. [`experiments/`](experiments/README.md) holds the sweep, evaluation and scoring scripts
+that produced them.
+
 ## Provenance
 
 The router prompt, input format and labels follow

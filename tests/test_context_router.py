@@ -88,3 +88,19 @@ def test_client_overrides_pass_poll_timeout_only_when_set():
     assert client_overrides(SimpleNamespace(poll_timeout=7200.0)) == {"poll_timeout": 7200.0}
     assert client_overrides(SimpleNamespace(poll_timeout=None)) == {}
     assert client_overrides(SimpleNamespace()) == {}
+
+
+def test_rows_carry_decision_types_for_breakdowns():
+    from recipes.sft_quickstart.context_router.task import decision_type
+
+    packet = {
+        **PACKET,
+        "turns": [
+            {**PACKET["turns"][0], "boundary": None, "hard_continuation": False},
+            {**PACKET["turns"][1], "boundary": None, "hard_continuation": True},
+            {**PACKET["turns"][2], "boundary": "same_goal_new_entity", "hard_continuation": False},
+            {**PACKET["turns"][3], "boundary": None, "hard_continuation": False},
+        ],
+    }
+    rows = packet_rows(packet, ["a1", "a2", "a3"])
+    assert [decision_type(row) for row in rows] == ["cont:hard", "switch:same_goal_new_entity", "cont:plain"]
