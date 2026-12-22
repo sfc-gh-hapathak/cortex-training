@@ -44,13 +44,27 @@ def test_parse_labels_needs_two_distinct_names():
 
 
 def test_label_spans_cover_multi_token_labels():
-    sequences = [fake_sequence(row(label)["messages"]).input_ids for label in LABELS]
+    sequences = [fake_sequence(row(label)["messages"]) for label in LABELS]
     assert label_spans(sequences) == [(3, 4), (3, 5), (3, 4)]
 
 
+def test_label_spans_keep_a_shared_first_token():
+    # YES, NO, NA where NO and NA share their first token, as N + O and N + A.
+    tokens = {"YES": [6], "NO": [4, 7], "NA": [4, 8]}
+
+    def seq(label):
+        ids = [1, 2, 3, *tokens[label], 5]
+        return SimpleNamespace(input_ids=ids, loss_mask=[0, 0] + [1] * (len(tokens[label]) + 1) + [0])
+
+    assert label_spans([seq("YES"), seq("NO"), seq("NA")]) == [(3, 4), (3, 5), (3, 5)]
+    # Without YES, the renderings differ only after the shared N; the span must still start at N.
+    assert label_spans([seq("NO"), seq("NA")]) == [(3, 5), (3, 5)]
+
+
 def test_label_spans_reject_identical_renderings():
+    same = SimpleNamespace(input_ids=[1, 2, 6, 5], loss_mask=[0, 1, 1, 0])
     with pytest.raises(ValueError):
-        label_spans([[1, 2, 5], [1, 2, 5]])
+        label_spans([same, same])
 
 
 def test_targets_soft_probs_smoothing_and_validation():
@@ -118,6 +132,8 @@ def test_parse_prediction_prefers_longer_labels():
     assert parse_prediction("**Satisfied**", LABELS) == "SATISFIED"
     assert parse_prediction("N/A", LABELS) is None
     assert parse_prediction("no", ("YES", "NO")) == "NO"
+    assert parse_prediction(" NA", ("YES", "NO", "NA")) == "NA"
+    assert parse_prediction("No.", ("YES", "NO", "NA")) == "NO"
 
 
 def test_classification_metrics_per_label_and_macro():

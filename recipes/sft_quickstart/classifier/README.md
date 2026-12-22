@@ -1,7 +1,7 @@
 # Label-token classifier SFT
 
 Fine-tune a chat model to answer with exactly one of K label strings: a binary
-decision such as `YES`/`NO`, or a multi-class label such as
+decision such as `YES`/`NO`, or a multi-class label such as `YES`/`NO`/`NA` or
 `SATISFIED`/`DISSATISFIED`/`NA`. The model stays a normal chat model: it reads
 your prompt and writes the label, so you serve and score it like any other
 checkpoint.
@@ -72,6 +72,10 @@ first, so `SATISFIED` doesn't match inside `DISSATISFIED`.
 python -m recipes.sft_quickstart.classifier.train \
   dataset=data/train.jsonl labels=YES,NO
 
+# Three classes with an abstain option
+python -m recipes.sft_quickstart.classifier.train \
+  dataset=data/train.jsonl labels=YES,NO,NA
+
 # Three classes, soft labels from a teacher
 python -m recipes.sft_quickstart.classifier.train \
   dataset=data/train.jsonl labels=SATISFIED,DISSATISFIED,NA \
@@ -125,6 +129,7 @@ rather than accuracy.
 
 ## Troubleshooting
 
+- **Labels that share leading tokens** (for example `NO` and `NA` in a tokenizer that splits them as `N` + `O` and `N` + `A`) are fine: each label's span starts where the answer starts, so a shared token counts toward every label.
 - **`label renderings ... collapse to the same tokens`**: two labels render to identical tokens. Use distinct label strings.
 - **`label ... is not one of`**: a row's last assistant message isn't in `labels=`, for example because of casing or trailing punctuation. Labels are matched after stripping whitespace only.
 - **A row longer than `max_seq_len`** can lose its label to truncation. Drop such rows before training.

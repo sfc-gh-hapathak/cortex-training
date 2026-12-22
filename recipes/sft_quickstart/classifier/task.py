@@ -80,23 +80,29 @@ def target_distribution(
     return [(1.0 - label_smoothing) * (label == gold) + label_smoothing / k for label in labels]
 
 
-def label_spans(sequences: Sequence[Sequence[int]]) -> list[tuple[int, int]]:
-    """Each sequence's ``[start, end)`` token span where the K label renderings differ.
+def label_spans(sequences: Sequence[Any]) -> list[tuple[int, int]]:
+    """Each rendered answer's ``[start, end)`` label tokens.
 
-    The K sequences share the prompt and the end-of-turn tokens, so whatever lies
-    between their longest common prefix and suffix is the label, however many
-    tokens each label takes.
+    ``start`` is where the assistant's answer begins, the first token the SFT loss
+    mask trains on (``loss_mask[i]`` weights token ``i + 1``). ``end`` is where the
+    K renderings meet again at their shared end-of-turn tokens. Starting at the
+    answer rather than at the first differing token keeps a token that labels
+    share, such as ``N`` in ``NO`` and ``NA``, inside every label's span.
     """
-    shortest = min(len(seq) for seq in sequences)
-    prefix = 0
-    while prefix < shortest and len({seq[prefix] for seq in sequences}) == 1:
-        prefix += 1
+    starts = []
+    for sequence in sequences:
+        trained = [i for i, weight in enumerate(sequence.loss_mask) if weight > 0]
+        if not trained:
+            raise ValueError("a rendered answer has no trained tokens; check the row's last assistant message")
+        starts.append(trained[0] + 1)
+    ids = [list(sequence.input_ids) for sequence in sequences]
+    room = min(len(seq) - start for seq, start in zip(ids, starts))
     suffix = 0
-    while suffix < shortest - prefix and len({seq[len(seq) - 1 - suffix] for seq in sequences}) == 1:
+    while suffix < room and len({seq[len(seq) - 1 - suffix] for seq in ids}) == 1:
         suffix += 1
-    spans = [(prefix, len(seq) - suffix) for seq in sequences]
-    if prefix == 0 or any(end <= start for start, end in spans):
-        raise ValueError("label renderings share no prompt or collapse to the same tokens; check labels")
+    spans = [(start, len(seq) - suffix) for seq, start in zip(ids, starts)]
+    if any(end <= start for start, end in spans) or len({tuple(seq[a:b]) for seq, (a, b) in zip(ids, spans)}) != len(ids):
+        raise ValueError("label renderings collapse to the same tokens; check labels")
     return spans
 
 
@@ -125,7 +131,7 @@ def build_items(
         return [{"input_ids": sequence.input_ids, "loss_mask": sequence.loss_mask[:-1], "row": row_index}]
     targets = target_distribution(row, labels, label_smoothing=label_smoothing)
     sequences = [to_sequence(with_answer(row["messages"], label)) for label in labels]
-    spans = label_spans([sequence.input_ids for sequence in sequences])
+    spans = label_spans(sequences)
     return [
         {"input_ids": sequence.input_ids, "span": span, "row": row_index, "label": k, "target": targets[k]}
         for k, (sequence, span) in enumerate(zip(sequences, spans))
