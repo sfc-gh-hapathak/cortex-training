@@ -156,7 +156,8 @@ def map_teacher_probs(raw: Any, options: Sequence[Option], where: str) -> dict[s
 
 
 def group_of(row: dict[str, Any], index: int) -> str:
-    return str(row.get("group") or row.get("id") or f"row-{index}")
+    """The row's split group: ``group``, else ``family_id`` (as the data recipe writes it), else its id."""
+    return str(row.get("group") or row.get("family_id") or row.get("id") or f"row-{index}")
 
 
 def in_val_split(group: str, val_fraction: float, seed: int) -> bool:

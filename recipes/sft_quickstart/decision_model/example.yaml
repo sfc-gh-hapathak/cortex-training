@@ -6,6 +6,8 @@ methods:
   - full-parameter
   - lora
   - custom-loss
+  - data-pipeline
+  - judge-panel
 datasets:
   - bring-your-own decision JSONL
 precision:

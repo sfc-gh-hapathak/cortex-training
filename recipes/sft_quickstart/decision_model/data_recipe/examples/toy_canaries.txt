@@ -1,0 +1,2 @@
+# One canary string per line.
+TOY-CANARY-DO-NOT-TRAIN

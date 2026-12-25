@@ -1,0 +1,11 @@
+{
+  "name": "toy_tickets_v1",
+  "out_dir": "/tmp/decision-data-recipe/toy",
+  "card_file": "toy_card.json",
+  "adapter": "recipes.sft_quickstart.decision_model.data_recipe.examples.toy_adapter:ToyTicketsAdapter",
+  "prior": {"is_billing": {"yes": 0.5, "no": 0.5}},
+  "holdout_fraction": 0.2,
+  "eval_files": [{"path": "toy_eval.jsonl", "fields": ["text"]}],
+  "canaries_file": "toy_canaries.txt",
+  "drop_lists": ["toy_drop_list.txt"]
+}

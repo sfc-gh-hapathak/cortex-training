@@ -9,6 +9,7 @@ type on the command line instead of writing a job file.
 | [Conversational SFT](sft_quickstart/README.md) | LoRA or full-parameter SFT | Hugging Face chat datasets, GSM8K, identity |
 | [Custom-loss SFT](sft_quickstart/custom_loss/README.md) | SFT with a loss written in PyTorch (focal loss) | The conversational SFT datasets |
 | [Decision-model SFT](sft_quickstart/decision_model/README.md) | SFT that answers with one option key, optional soft labels from a teacher, restricted-option scoring | Your own decision JSONL (a 20-row synthetic example is bundled) |
+| [Decision-model data recipe](sft_quickstart/decision_model/data_recipe/README.md) | Audited transform pipeline, program-labelled synthesis, open-weight judge panel, anchor gate, difficulty filter, gap analysis | Your own sources (synthetic fixtures are bundled) |
 | [DPO](dpo_quickstart/README.md) | Direct Preference Optimization with a custom loss (chosen/rejected pairs) | UltraFeedback, a built-in smoke set |
 | [DARE-Bench agent SFT](sft_quickstart/dare/README.md) | Full-parameter multi-turn tool SFT + agent eval | DARE-Bench |
 | [CaPtain robot-agent SFT](sft_quickstart/captain/README.md) (experimental) | Full-parameter multimodal SFT, many images per row | CaPtain-SFT-Data (LIBERO agent trajectories, visual QA) |

@@ -15,6 +15,10 @@ The example has four steps, each a module run with `python -m`:
 4. `compat_import.py` is only for base models whose tokenizer is custom code
    (see [Troubleshooting](#troubleshooting)).
 
+To build the data itself (audit sources, generate program-labelled skills,
+label with a panel of open-weight judges, filter by difficulty, and find where
+a run falls short), see the [data recipe](data_recipe/README.md).
+
 The loss math is in `losses.py`, the metrics in `metrics.py`, and the row
 rendering in `task.py`. `data/example.jsonl` is a 20-row synthetic set to try the
 commands on; it's too small to learn from.
@@ -50,7 +54,7 @@ One JSON object per line:
 | `answer` | yes | The correct option: its `key` for keyed options, its text for string options |
 | `state` | no | The context the decision is made in |
 | `id` | no | A unique row id (default: the line number). `score.py` pairs runs by it |
-| `group` | no | Rows that are near-duplicates of each other (the same session, ticket thread, or template seed). The train/val split and the bootstrap keep each group together |
+| `group` | no | Rows that are near-duplicates of each other (the same session, ticket thread, or template seed). The train/val split and the bootstrap keep each group together. Without it, `family_id` (as the [data recipe](data_recipe/README.md) writes it) is used |
 | `teacher_probs` | no | A teacher's probability for each option, named like `answer`. Only `soft_loss=` reads it |
 
 `prepare.py` checks every row before it writes anything, and stops at the first

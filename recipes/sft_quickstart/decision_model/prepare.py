@@ -62,7 +62,10 @@ class Config:
 
 def read_jsonl(path: str | Path) -> list[dict[str, Any]]:
     rows = []
-    for number, line in enumerate(Path(path).expanduser().read_text(encoding="utf-8").splitlines(), 1):
+    # Iterate the file's lines: str.splitlines() would also split on characters such as U+2028 inside a JSON string.
+    with Path(path).expanduser().open(encoding="utf-8") as handle:
+        lines = list(handle)
+    for number, line in enumerate(lines, 1):
         if line.strip():
             try:
                 rows.append(json.loads(line))

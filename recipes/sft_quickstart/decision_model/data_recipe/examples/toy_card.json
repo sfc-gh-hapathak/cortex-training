@@ -1,0 +1,6 @@
+{
+  "name": "toy_tickets",
+  "licence": "CC0-1.0",
+  "generators": ["human"],
+  "split": "train"
+}

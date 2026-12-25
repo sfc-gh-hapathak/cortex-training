@@ -1,0 +1,36 @@
+{"id": "toy-001", "thread": "thread-bil-0", "text": "I was charged twice for invoice 431.", "team": "Billing"}
+{"id": "toy-002", "thread": "thread-bil-0", "text": "I was charged twice for invoice 254.", "team": "Billing"}
+{"id": "toy-003", "thread": "thread-bil-0", "text": "I was charged twice for invoice 504.", "team": "Billing"}
+{"id": "toy-004", "thread": "thread-bil-1", "text": "Please refund the duplicate payment on order 766.", "team": "Billing"}
+{"id": "toy-005", "thread": "thread-bil-1", "text": "Please refund the duplicate payment on order 149.", "team": "Billing"}
+{"id": "toy-006", "thread": "thread-bil-1", "text": "Please refund the duplicate payment on order 174. TOY-CANARY-DO-NOT-TRAIN", "team": "Billing"}
+{"id": "toy-007", "thread": "thread-bil-2", "text": "My card was billed for plan 940 after I cancelled.", "team": "Billing"}
+{"id": "toy-008", "thread": "thread-bil-2", "text": "My card was billed for plan 648 after I cancelled.", "team": "Billing"}
+{"id": "toy-009", "thread": "thread-bil-2", "text": "My card was billed for plan 196 after I cancelled.", "team": "Billing"}
+{"id": "toy-010", "thread": "thread-bil-3", "text": "Why does invoice 474 show tax I don't owe?", "team": "Billing"}
+{"id": "toy-011", "thread": "thread-bil-3", "text": "Why does invoice 696 show tax I don't owe?", "team": "Billing"}
+{"id": "toy-012", "thread": "thread-bil-3", "text": "Why does invoice 159 show tax I don't owe?", "team": "Billing"}
+{"id": "toy-013", "thread": "thread-tec-0", "text": "The export button fails with error 619.", "team": "Technical support"}
+{"id": "toy-014", "thread": "thread-tec-0", "text": "The export button fails with error 319.", "team": "Technical support"}
+{"id": "toy-015", "thread": "thread-tec-0", "text": "The export button fails with error 138.", "team": "Technical support"}
+{"id": "toy-016", "thread": "thread-tec-1", "text": "Login loops back to the start page on build 188.", "team": "Technical support"}
+{"id": "toy-017", "thread": "thread-tec-1", "text": "Login loops back to the start page on build 544.", "team": "Technical support"}
+{"id": "toy-018", "thread": "thread-tec-1", "text": "Login loops back to the start page on build 528.", "team": "Technical support"}
+{"id": "toy-019", "thread": "thread-tec-2", "text": "Sync stopped after update 171.", "team": "Technical support"}
+{"id": "toy-020", "thread": "thread-tec-2", "text": "Sync stopped after update 346.", "team": "Technical support"}
+{"id": "toy-021", "thread": "thread-tec-2", "text": "Sync stopped after update 192.", "team": "Technical support"}
+{"id": "toy-022", "thread": "thread-tec-3", "text": "The dashboard times out when I open report 664.", "team": "Technical support"}
+{"id": "toy-023", "thread": "thread-tec-3", "text": "The dashboard times out when I open report 534.", "team": "Technical support"}
+{"id": "toy-024", "thread": "thread-tec-3", "text": "The dashboard times out when I open report 160.", "team": "Technical support"}
+{"id": "toy-025", "thread": "thread-sal-0", "text": "Can I get a quote for 946 more seats?", "team": "Sales"}
+{"id": "toy-026", "thread": "thread-sal-0", "text": "Can I get a quote for 679 more seats?", "team": "Sales"}
+{"id": "toy-027", "thread": "thread-sal-0", "text": "Can I get a quote for 226 more seats?", "team": "Sales"}
+{"id": "toy-028", "thread": "thread-sal-1", "text": "Do you offer a discount for 328 annual licences?", "team": "Sales"}
+{"id": "toy-029", "thread": "thread-sal-1", "text": "Do you offer a discount for 745 annual licences?", "team": "Sales"}
+{"id": "toy-030", "thread": "thread-sal-1", "text": "Do you offer a discount for 742 annual licences?", "team": "Sales"}
+{"id": "toy-031", "thread": "thread-sal-2", "text": "I'd like a demo for a team of 696.", "team": "Sales"}
+{"id": "toy-032", "thread": "thread-sal-2", "text": "I'd like a demo for a team of 163.", "team": "Sales"}
+{"id": "toy-033", "thread": "thread-sal-2", "text": "I'd like a demo for a team of 690.", "team": "Sales"}
+{"id": "toy-034", "thread": "thread-sal-3", "text": "What does the enterprise tier cost for 699 users?", "team": "Sales"}
+{"id": "toy-035", "thread": "thread-sal-3", "text": "What does the enterprise tier cost for 506 users?", "team": "Sales"}
+{"id": "toy-036", "thread": "thread-sal-3", "text": "What does the enterprise tier cost for 150 users?", "team": "Sales"}
