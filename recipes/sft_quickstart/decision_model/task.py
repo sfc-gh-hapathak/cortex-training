@@ -180,9 +180,9 @@ def decision_row(
 ) -> dict[str, Any]:
     """Validate one input row and render it as a chat SFT row.
 
-    The output keeps ``id``, ``group``, ``keys`` and ``gold`` beside
-    ``messages`` (training reads only ``messages``), and ``teacher_probs`` on
-    the final keys when the input has them.
+    The output keeps ``id``, ``group``, ``keys``, ``gold`` and ``label`` (the
+    answer as the input names it) beside ``messages`` (training reads only
+    ``messages``), and ``teacher_probs`` on the final keys when the input has them.
     """
     if key_style not in KEY_STYLES:
         raise ValueError(f"key_style must be one of {KEY_STYLES}, got {key_style!r}")
@@ -211,6 +211,8 @@ def decision_row(
         "group": group_of(row, index),
         "keys": keys,
         "gold": gold_key,
+        # The answer as the input names it (its key, or its text), for label-prior checks.
+        "label": answer,
         "messages": [
             {"role": "system", "content": system_prompt},
             {"role": "user", "content": render_user(state, question, keyed, show_text=explicit or key_style != "text")},
@@ -221,6 +223,56 @@ def decision_row(
     if probs is not None:
         out["teacher_probs"] = probs
     return out
+
+
+def content_key(row: dict[str, Any], index: int = 0) -> tuple[Any, ...]:
+    """What a row renders to, ignoring its id, group and option order: the state, question, options and answer.
+
+    Two rows with the same key render to the same training example (up to the
+    option shuffle), even when their ids differ.
+    """
+    options, _ = parse_options(row.get("options"), _row_name(row, index))
+    return (
+        (row.get("state") or "").strip(),
+        str(row.get("question") or "").strip(),
+        tuple(sorted((option.source, option.text) for option in options)),
+        row.get("answer"),
+    )
+
+
+def dedupe_rows(rows: Sequence[dict[str, Any]]) -> tuple[list[dict[str, Any]], int, list[str]]:
+    """``(kept rows, duplicates dropped, ids of conflicting rows)``.
+
+    A row whose :func:`content_key` matches an earlier row is dropped. Rows
+    that match on everything but the answer are kept, and their ids are
+    returned so the labels can be checked: they are the same question with two
+    answers.
+    """
+    seen: set[tuple[Any, ...]] = set()
+    answers: dict[tuple[Any, ...], set[Any]] = {}
+    first_id: dict[tuple[Any, ...], str] = {}
+    kept, dropped, conflicts = [], 0, []
+    for index, row in enumerate(rows):
+        key = content_key(row, index)
+        if key in seen:
+            dropped += 1
+            continue
+        seen.add(key)
+        prompt = key[:-1]
+        if prompt in answers:
+            conflicts += [first_id[prompt], _row_name(row, index)]
+        answers.setdefault(prompt, set()).add(key[-1])
+        first_id.setdefault(prompt, _row_name(row, index))
+        kept.append(row)
+    return kept, dropped, sorted(set(conflicts))
+
+
+def label_shares(rows: Sequence[dict[str, Any]]) -> dict[str, float]:
+    """The share of rows with each answer label, most common first."""
+    counts: dict[str, int] = {}
+    for row in rows:
+        counts[str(row["label"])] = counts.get(str(row["label"]), 0) + 1
+    return {label: count / len(rows) for label, count in sorted(counts.items(), key=lambda item: (-item[1], item[0]))}
 
 
 def prepare_rows(

@@ -30,6 +30,8 @@ from typing import Any
 
 import chz
 from recipes.sft_quickstart.decision_model.task import DEFAULT_SYSTEM_PROMPT
+from recipes.sft_quickstart.decision_model.task import dedupe_rows
+from recipes.sft_quickstart.decision_model.task import label_shares
 from recipes.sft_quickstart.decision_model.task import prepare_rows
 
 logger = logging.getLogger(__name__)
@@ -51,6 +53,9 @@ class Config:
     # 1.0 writes every row to val.jsonl, for a test file.
     val_fraction: float = 0.0
     seed: int = 0
+    # Drop rows that repeat an earlier row's state, question, options and answer (whatever their ids), before
+    # the split, so a duplicate can't land on both sides.
+    dedupe: bool = True
     # A file whose text replaces the default system prompt.
     system_prompt_file: str | None = None
 
@@ -78,8 +83,18 @@ def main(config: Config) -> dict[str, Any]:
         if config.system_prompt_file
         else DEFAULT_SYSTEM_PROMPT
     )
+    rows = read_jsonl(config.input)
+    if config.dedupe:
+        rows, dropped, conflicts = dedupe_rows(rows)
+    else:
+        dropped, conflicts = 0, []
+    if conflicts:
+        logger.warning(
+            "%d rows share a state, question and options with another row but have a different answer; check "
+            "their labels: %s", len(conflicts), ", ".join(conflicts[:20]) + (" ..." if len(conflicts) > 20 else ""),
+        )
     train, val = prepare_rows(
-        read_jsonl(config.input),
+        rows,
         key_style=config.key_style,
         system_prompt=system_prompt,
         shuffle_options=config.shuffle_options,
@@ -100,7 +115,12 @@ def main(config: Config) -> dict[str, Any]:
         "val_rows": len(val),
         "train_groups": len({row["group"] for row in train}),
         "val_groups": len({row["group"] for row in val}),
+        "duplicates_dropped": dropped,
+        "conflicting_rows": len(conflicts),
         "gold_position_counts": dict(sorted(positions.items())),
+        # Compare these with the label shares you expect where the model will run, after every filter or cap.
+        "train_label_shares": label_shares(train) if train else {},
+        "val_label_shares": label_shares(val) if val else {},
         "rows_with_teacher_probs": sum("teacher_probs" in row for row in train + val),
         "files": written,
     }

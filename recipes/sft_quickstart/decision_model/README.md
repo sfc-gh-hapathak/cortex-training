@@ -58,9 +58,12 @@ problem with the row's id: a missing question, fewer than 2 options, duplicate
 options or keys, an answer that isn't an option, a key with whitespace breaks,
 or bad `teacher_probs`.
 
+It prints a summary with the row and group counts per split, the duplicates
+dropped, the gold-position counts, and each split's label shares.
+
 Each output row keeps `messages` (system prompt, the user turn, and the answer
-key as the assistant turn), plus `id`, `group`, `keys`, `gold` and
-`teacher_probs` on the final keys. The user turn looks like this:
+key as the assistant turn), plus `id`, `group`, `keys`, `gold`, `label` (the answer
+as the input names it), and `teacher_probs` on the final keys. The user turn looks like this:
 
 ```text
 State:
@@ -116,6 +119,7 @@ training.
 | `balance_gold=` | `false` | Put the answer at each position equally often, per option count |
 | `val_fraction=` | `0` | Share of groups held out to `val.jsonl`. The split hashes `group` with `seed`, so it's stable when you add rows |
 | `seed=` | `0` | The shuffle and split seed |
+| `dedupe=` | `true` | Drop rows that repeat an earlier row's state, question, options, and answer (whatever their ids and option order) before the split, and warn about rows that ask the same thing with different answers |
 | `system_prompt_file=` | none | A file whose text replaces the default system prompt |
 
 ### `train.py`
@@ -191,7 +195,9 @@ row with teacher `p`:
 | `softce_brier` | `CE + softCE(t, q) + soft_lambda * Σ (q − t)²`, with `t = soft_mix * onehot(answer) + (1 − soft_mix) * p` |
 
 Rows without `teacher_probs`, or with more than `max_soft_options` options,
-train on CE alone. Compare both calibration (ECE and Brier) and accuracy on
+train on CE alone. In our runs soft labels helped from about 4B parameters up
+with a teacher clearly stronger than the student, and only late in the run
+(see [Lessons](#training)). Compare both calibration (ECE and Brier) and accuracy on
 held-out rows against an SFT run: a teacher that is confidently wrong pulls the
 student with it, which `softce_brier`'s gold share limits. Each row costs one
 sequence per option, so a step costs more than an SFT step. The loss runs in
@@ -216,14 +222,53 @@ cancels the job at the end unless you pass `keep_job=true`.
 
 ## Lessons from training decision models
 
-- **Continue a strong checkpoint at a low learning rate.** When you have a
-  model that already does the task and get new labelled data, start from it
-  (`init_source_job_id=` and `init_checkpoint_id=` for its resumable
+These come from training decision models of several sizes, from under 1B to
+about 35B parameters. Where a lesson held at some sizes and not others, it
+says so.
+
+### Training
+
+- **Continue a strong checkpoint at a low learning rate, on new data.** When
+  you have a model that already does the task and get new labelled data, start
+  from it (`init_source_job_id=` and `init_checkpoint_id=` for its resumable
   checkpoint, or `init_stage_path=`) at a learning rate several times lower
-  than the first run's, for one epoch, on the new data mixed with some of the
-  old. In our runs this was the largest single improvement, more than any loss
-  or schedule change. A weights-only checkpoint can't start a training job,
-  which is why `train.py` also saves a resumable one by default.
+  than the first run's, for one epoch. Train on the new data mixed with a
+  replay of the old (about a quarter of each batch worked best for us), or the
+  model forgets what it knew. In our runs this was the largest single
+  improvement, more than any loss or schedule change. A weights-only checkpoint
+  can't start a training job, which is why `train.py` also saves a resumable
+  one by default.
+- **More steps of plain SFT on the same data hurts.** Continuing the best
+  checkpoint with CE alone, without new data, scored *below* its parent at
+  both sizes we checked (about 9B and 35B). A continuation needs new information: new rows, or a
+  teacher's soft labels.
+- **Soft labels help larger models, and only late in the run.** With a teacher
+  clearly stronger than the student, `soft_loss=kl` beat a CE-only twin run
+  from about 4B parameters up. At 2B and below it gave nothing or hurt. The
+  gain shows up late: soft-label runs are level with or behind their CE twin
+  early on, and ahead by the end, so compare at the final checkpoint (or
+  several), not at the first save. Much of the gain is that soft labels
+  prevent the damage a CE-only continuation does. A teacher about as good as
+  the student gave no gain.
+- **LoRA is a good default at mid size.** At about 9B parameters, LoRA rank 32
+  came within noise of full fine-tuning on our decision benchmarks, and kept
+  much more of the base model's skill on a task family it wasn't trained on
+  (agent-trace analysis). It was slightly weaker on some retrieval-style
+  decisions. It was also 1.5 to 4 times faster per step in our runs. Decision fine-tuning
+  erodes skills outside the training mix at every size, so check the tasks you
+  care about against the base model, not only the decision benchmark.
+- **Check that step-0 loss doesn't depend on the parallelism config.** Before
+  a long run on a new model or a new GPU layout (sequence-parallel size, CPU
+  offload, GPU count), run a few steps with each config you might use, keeping
+  every `train.py` setting that isn't the layout the same. The batch order
+  depends only on the data and those settings, so the first batch is identical
+  and its `train_nll` should agree closely. In our runs one sequence-parallel
+  setting gave a step-0 loss several times higher than the others: a silently
+  wrong forward pass that trained, logged, and produced speed numbers like a
+  healthy run.
+
+### Data and labels
+
 - **Real labelled data beats templated synthetic data.** Rows written from a
   few templates teach the template: the model learns the surface form, and
   held-out scores on real rows improve much less than on synthetic ones. More
@@ -234,20 +279,65 @@ cancels the job at the end unless you pass `keep_job=true`.
   sides and inflates validation scores. Set `group` and let `prepare.py` split
   by it, and score the final model on a test set from a different source or
   time window.
+- **Dedupe on what the model sees, and re-check label priors after every
+  filter.** Rows from different sources, or from one source under several ids,
+  often render to the same example. `prepare.py` drops rows that repeat an
+  earlier row's state, question, options, and answer whatever their ids
+  (`dedupe=true`), before the split, and lists rows that ask the same thing
+  with different answers. Any cap, subsample, dedupe, or decontamination step
+  can also silently change the label mix: a balancer that emits one class
+  first and a row cap that keeps the front, or a decontamination pass that
+  removes one class. `prepare.py` prints `train_label_shares` and
+  `val_label_shares`. Compare them with the shares you expect where the model
+  will run, after every such step.
+- **Validate generated or judged labels on an anchor before scaling.** When an
+  LLM rewrites program-labelled data into natural text, or labels data as a
+  judge, first measure how often it keeps the right label on a held-out set
+  with human or programmatic gold. In our runs a strong rewriter silently
+  changed the label on more than a tenth of items, concentrated on exactly the
+  hard cases. Judges given a vague instruction over-flagged, and a rubric that
+  defined what counts fixed most of it. Set a pass bar, fix the prompt and add
+  a mechanical post-check when it fails, and re-validate on fresh items: never
+  re-use a test split that already failed.
+- **Filter for difficulty with the student's own errors.** Synthetic or easy
+  rows that the model already gets right teach little. Score a candidate pool
+  with `score.py` and the current model, then keep the rows it gets wrong plus
+  about as many that it gets right, balanced by label. The most useful wrong
+  options (distractors) are a real model's own wrong answers, not mechanical
+  perturbations, which are usually too easy. Two cautions: selecting by
+  disagreement with the model also concentrates annotation errors, so
+  spot-check the selected rows; and a model can't find label noise in rows it
+  trained on, so use a model that never saw them.
 - **Shuffle and balance options.** Without `shuffle_options` and
   `balance_gold`, the answer is often at the same position, and the model can
-  learn the position instead of the decision.
-- **Score with the end-of-turn token.** If the score is the key's tokens alone,
-  a key that is a token prefix of another (`option_3` and `option_36`, `yes` and
-  `yes_but`) always scores at least as high as the longer key, because the
-  longer key's probability is the shorter one's times the rest. The model can
-  then never be read as choosing `option_36`. Adding the end-of-turn token asks
-  whether the answer *ends* after the key, which fixes it. `train.py` trains
-  exactly those tokens and `score.py` reads exactly those tokens.
+  learn the position instead of the decision. Also check the gold-position
+  distribution of every new source: a position that is never the answer is
+  often an off-by-one in the source's labels.
+- **Budget `max_tokens` for the thinking channel.** When a reasoning model
+  writes labels, rewrites, or teacher answers, its thinking counts against
+  `max_tokens`. Too small a budget makes it stop mid-thought and return no
+  answer, which looks like a model failure. Don't compare a judge that reasons
+  with a model that answers directly, either: compare like with like.
+
+### Readout and evaluation
+
+- **Score with the model's own end-of-turn token.** If the score is the key's
+  tokens alone, a key that is a token prefix of another (`option_3` and
+  `option_36`, `yes` and `yes_but`) always scores at least as high as the
+  longer key, because the longer key's probability is the shorter one's times
+  the rest. The model can then never be read as choosing `option_36`. Adding
+  the end-of-turn token asks whether the answer *ends* after the key, which
+  fixes it. The token must be the one the model's chat template ends a turn
+  with, which differs between model families. `train.py` and `score.py` both
+  take the key and end-of-turn tokens from the training renderer, so they
+  follow the model, and train and read exactly the same tokens.
 - **Read chance-corrected accuracy and calibration, not only accuracy.** A
   two-option question at 75% and a ten-option question at 75% are not the same
   result. Before calling one run better than another, check that the paired
-  bootstrap interval excludes zero.
+  bootstrap interval excludes zero. When you compare a fine-tuned model with
+  its base by generated answers, also report the rows where both answered in
+  the expected format: much of an apparent gain can be the fine-tuned model
+  learning the key format, not the skill.
 
 ## Expected results
 

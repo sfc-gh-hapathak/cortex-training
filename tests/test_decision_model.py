@@ -544,3 +544,52 @@ def test_the_compat_import_dir_links_weights_and_drops_remote_code(tmp_path):
     (compat / "tokenizer_config.json").write_text(json.dumps({"auto_map": {}}))
     with pytest.raises(ValueError, match="still has auto_map"):
         compat_import.build_import_dir(checkpoint, tmp_path / "out2", {"tokenizer_config.json": compat / "tokenizer_config.json"})
+
+
+# ─── Deduplication and label priors ──────────────────────────────────────────
+
+
+def test_dedupe_drops_repeats_whatever_their_id_or_option_order():
+    rows = [
+        _row(id="a"),
+        _row(id="b", options=["Blue", "Red", "Green"]),
+        _row(id="c", question="  Pick one.  "),
+        _row(id="d", state="Different state."),
+    ]
+
+    kept, dropped, conflicts = task.dedupe_rows(rows)
+
+    assert [row["id"] for row in kept] == ["a", "d"]
+    assert (dropped, conflicts) == (2, [])
+
+
+def test_dedupe_reports_the_same_prompt_with_two_answers():
+    kept, dropped, conflicts = task.dedupe_rows([_row(id="a"), _row(id="b", answer="Red"), _row(id="c")])
+
+    assert [row["id"] for row in kept] == ["a", "b"]
+    assert (dropped, conflicts) == (1, ["a", "b"])
+
+
+def test_label_shares_use_the_answer_as_the_input_names_it():
+    train, _ = task.prepare_rows(
+        [_row(id="a"), _row(id="b", answer="Red"), _row(id="c", answer="Green", question="Other.")], shuffle_options=True
+    )
+
+    assert [row["label"] for row in train] == ["Green", "Red", "Green"]
+    assert task.label_shares(train) == {"Green": pytest.approx(2 / 3), "Red": pytest.approx(1 / 3)}
+
+
+def test_prepare_dedupes_before_the_split_and_reports_priors(tmp_path):
+    pytest.importorskip("chz")
+    from recipes.sft_quickstart.decision_model import prepare
+
+    source = tmp_path / "in.jsonl"
+    rows = [_row(id=f"r{i}", group=f"g{i}") for i in range(3)] + [_row(id="x", group="gx", answer="Red", state="s")]
+    source.write_text("".join(json.dumps(row) + "\n" for row in rows))
+
+    summary = prepare.main(prepare.Config(input=str(source), out_dir=str(tmp_path / "out"), val_fraction=0.5))
+    kept_all = prepare.main(prepare.Config(input=str(source), out_dir=str(tmp_path / "all"), dedupe=False))
+
+    assert summary["duplicates_dropped"] == 2 and summary["train_rows"] + summary["val_rows"] == 2
+    assert kept_all["duplicates_dropped"] == 0 and kept_all["train_rows"] == 4
+    assert kept_all["train_label_shares"] == {"Green": 0.75, "Red": 0.25}
